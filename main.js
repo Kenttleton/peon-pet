@@ -656,14 +656,29 @@ async function applyConfigHotReload() {
 // Watching the directory (not the file) handles atomic writes that replace
 // the file rather than modifying it in place. A 1 s debounce covers both
 // rapid CLI commands and editors that emit multiple events per save.
+//
+// Window position/snapCorner (saveWindowState, e.g. on drag-stop) lives in
+// the same file as pack/scale/border/etc (saveAppConfig), so every drag
+// otherwise triggered a full applyConfigHotReload() — reloadPack() +
+// re-sending peon-config, which makes the renderer tear down and recreate
+// every sprite/texture (see renderer-player-rewrite spec's "uniform
+// teardown" design) for a change that never touched any of that. Comparing
+// getAppConfig() before/after the write limits the reload to writes that
+// actually changed something the renderer needs to know about.
 function watchConfig() {
   const userDataDir = app.getPath('userData');
   let reloadTimer = null;
+  let lastAppConfig = JSON.stringify(cfgMgr.getAppConfig());
   try {
     fs.watch(userDataDir, { persistent: false }, (event, filename) => {
       if (filename !== 'peon-pet-config.json') return;
       clearTimeout(reloadTimer);
-      reloadTimer = setTimeout(() => applyConfigHotReload(), 1000);
+      reloadTimer = setTimeout(() => {
+        const nextAppConfig = JSON.stringify(cfgMgr.getAppConfig());
+        if (nextAppConfig === lastAppConfig) return; // window-state-only write — no visual change needed
+        lastAppConfig = nextAppConfig;
+        applyConfigHotReload();
+      }, 1000);
     });
   } catch {}
 }
