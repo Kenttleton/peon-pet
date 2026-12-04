@@ -1,6 +1,6 @@
 # CEAP — Coding Event Animation Pack — v1.0
 
-**Status:** Proposal, for review
+**Status:** Completed — v1.0 implemented (`lib/ceap-manifest.js`, `lib/ceap-migration.js`); all six bundled packs (`orc`, `orc-tavern`, `capybara`, `hello-kitty`, `test-atlas`, `laptop-guy`) conform to this spec.
 **Companion to:** [CESP](https://openpeon.com/spec) (Coding Event Sound Pack), under the OpenPeon umbrella
 
 ## Overview

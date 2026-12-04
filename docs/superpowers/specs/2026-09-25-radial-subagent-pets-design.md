@@ -32,6 +32,16 @@ existing dot-on-main-pet system for user-controlled sessions
 - Config/variant changes applied to the main pet propagate to visible
   sub-agent pets.
 
+**Related specs (2026-12-04):** this is one of two interchangeable
+automatic placement strategies — see
+`2026-12-04-linear-subagent-layout.md` for the simpler 3-in-a-line
+alternative. Both compose with
+`2026-12-04-custom-subagent-position-override.md`, which lets a user
+drag an individual sub-agent to a persisted custom spot on top of
+whichever automatic layout is active. Custom-override content was
+originally drafted inline here as a §6 before being split into its own
+spec.
+
 ## Non-goals
 
 - No change to the dot-on-main-pet system for user-controlled sessions.
@@ -163,3 +173,7 @@ missing completion signals.
   correct top-6 selection/swapping as activity changes; confirm a
   long-running-but-active sub-agent survives past the old 5s/bulk-clear
   triggers and only despawns on its own completion or the 10-min TTL.
+
+Custom-position-override testing lives in
+`2026-12-04-custom-subagent-position-override.md` now (split out of
+this doc).

@@ -1,7 +1,7 @@
 # Laptop Guy + Session Dots — Design
 
 **Date:** 2026-02-18
-**Status:** Approved
+**Status:** Completed — laptop-guy pack and session dots both implemented, see `docs/plans/2026-02-18-laptop-guy-session-dots.md`.
 
 ## Summary
 

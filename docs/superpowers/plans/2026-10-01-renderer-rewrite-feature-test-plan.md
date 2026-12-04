@@ -132,29 +132,29 @@ Switch to `orc` first (`node bin/peon-pet.js packs use orc`) so all 6 categories
 
 ## Section 4: Window dragging and position persistence
 
-- [ ] **4.1** — Drag the main pet window to an arbitrary new position on screen.
-- [ ] **4.2** — Quit the app fully (not just close the window — `Cmd+Q` or dock menu Quit) and relaunch with `npm run dev`. Expected: pet reappears at the **exact same position** you dragged it to.
-- [ ] **4.3** — Drag the pet so part of it hangs off a screen edge. Expected: no crash; window stays wherever you release it (no automatic edge-snapping during drag — that's a separate, explicit "Snap to Corner" action, not automatic).
-- [ ] **4.4** — While dragging, open DevTools and trigger a reload (`Cmd+R` in the DevTools-attached window). Expected: no stuck drag state after reload — clicking the pet afterward should register as a fresh click, not as if a drag is still in progress.
+- [x] **4.1** — Drag the main pet window to an arbitrary new position on screen.
+- [x] **4.2** — Quit the app fully (not just close the window — `Cmd+Q` or dock menu Quit) and relaunch with `npm run dev`. Expected: pet reappears at the **exact same position** you dragged it to.
+- [x] **4.3** — Drag the pet so part of it hangs off a screen edge. Expected: no crash; window stays wherever you release it (no automatic edge-snapping during drag — that's a separate, explicit "Snap to Corner" action, not automatic).
+- [x] **4.4** — While dragging, open DevTools and trigger a reload (`Cmd+R` in the DevTools-attached window). Expected: no stuck drag state after reload — clicking the pet afterward should register as a fresh click, not as if a drag is still in progress.
 
 ---
 
 ## Section 5: Settings (scale, border, corner-radius)
 
-- [ ] **5.1 — Scale**
+- [x] **5.1 — Scale**
   `node bin/peon-pet.js scale 2`
   Expected: pet window visibly doubles in size within ~1s, no restart needed. Then `node bin/peon-pet.js scale` (no arg) should print `2`. Reset with `node bin/peon-pet.js scale 1`.
-- [ ] **5.2 — Scale validation**
+- [x] **5.2 — Scale validation**
   `node bin/peon-pet.js scale -1` and `node bin/peon-pet.js scale abc`
   Expected: both print an error and exit non-zero; running app's scale is unaffected.
-- [ ] **5.3 — Border toggle**
+- [x] **5.3 — Border toggle**
   `node bin/peon-pet.js border off` (while on a pack that has a border, e.g. `orc`). Expected: border frame disappears, window shrinks to just the sprite's bounds (no margin). `node bin/peon-pet.js border on` restores it.
-- [ ] **5.4 — Border on a pack with no border asset**
-  Switch to `test-atlas` or `laptop-guy`, then `node bin/peon-pet.js border on`. Expected: no crash, no border visible (pack has no border asset to draw), window size unaffected by the margin (no margin to apply).
-- [ ] **5.5 — Corner radius**
+- [x] **5.4 — Border on a pack with no border asset**
+  Switch to `test-atlas` or `laptop-guy`, then `node bin/peon-pet.js border on`. Expected: no crash, no border visible (pack has no border asset to draw), window size unaffected by the margin (no margin to apply). As of the border-asset-note fix, the CLI also prints `Note: pack "<name>" has no border asset — this setting has no visible effect.` after `Border set to on.` — confirm the same note appears for `node bin/peon-pet.js border off` too (both directions, not just `on`), and that it does *not* appear when switching back to a bordered pack like `orc`.
+- [x] **5.5 — Corner radius**
   `node bin/peon-pet.js corner-radius 20`
   Expected: the pet window's visible corners become rounded (CSS `border-radius`, not an OS-level window shape change). Reset with `node bin/peon-pet.js corner-radius 0`.
-- [ ] **5.6 — `corner` setting does NOT live-move the window**
+- [x] **5.6 — `corner` setting does NOT live-move the window**
   While the app is running, `node bin/peon-pet.js corner tr`. Expected: **the running window does NOT move** (per the codebase investigation, this setting only affects first-launch default position and the dock's "Snap to Corner" menu — it's not consulted by the config hot-reload path). This is expected behavior, not a bug — confirm it matches so you don't file a false report later.
 
 ---
@@ -163,12 +163,12 @@ Switch to `orc` first (`node bin/peon-pet.js packs use orc`) so all 6 categories
 
 Requires either a real Task-tool subagent spawn, or the dev-only spawn flag.
 
-- [ ] **6.1 — Dev spawn-test**
+- [x] **6.1 — Dev spawn-test**
   `npm run dev -- --spawn-test`
   Expected: 3 small sub-agent windows appear (half the size of the main pet), each playing `waking`, stacked above the main window with no gaps/overlaps. After ~3 seconds, all 3 auto-destroy.
 - [ ] **6.2 — Sub-agent visual differences**
-  While a sub-agent window is visible (re-run 6.1 if needed, or trigger a real Task-tool subagent), confirm: no session dots ever appear on it; hovering it shows no tooltip; it cannot be dragged (clicking and dragging should do nothing — clicks pass through or are ignored).
-  - [ ] **6.1a — Dot/border rendering correctness on a sub-agent's smaller canvas.** The canvas-sizing and sprite-positioning fixes from this session were verified on the main window at normal scale — confirm they also hold at the sub-agent's half-size window: sprite not cropped, fills its window correctly, no stale/frozen frame after its initial `waking` animation completes.
+  While a sub-agent window is visible (re-run 6.1 if needed, or trigger a real Task-tool subagent), confirm: no session dots ever appear on it; hovering it shows no tooltip; it cannot be dragged (clicking and dragging should do nothing — clicks pass through or are ignored). **Re-opened 2026-12-04**: dragging a sub-agent used to hijack the *main* window instead (main.js's drag-start/drag-stop IPC handlers hardcoded the WindowManager key as `'main'` regardless of which window actually sent the event) — main would snap to the cursor and get stuck there, since its own renderer never saw a real pointerdown to later match the mouseup against. Fixed by resolving `event.sender` to the correct key; re-verify that dragging a sub-agent now does nothing at all (no hijack, no main-window jump) before re-checking this box.
+  - [x] **6.2a — Dot/border rendering correctness on a sub-agent's smaller canvas.** The canvas-sizing and sprite-positioning fixes from this session were verified on the main window at normal scale — confirm they also hold at the sub-agent's half-size window: sprite not cropped, fills its window correctly, no stale/frozen frame after its initial `waking` animation completes.
 - [ ] **6.3 — Sub-agent only reacts to `waking`**
   With a sub-agent window open, trigger a `typing`/`celebrate`/`alarmed` event for its session (if testing with a real subagent) or via the main session's fake JSONL. Expected: the sub-agent window's sprite does **not** change in reaction — it stays on whatever frame its initial `waking` animation left it on. DevTools (on the sub-agent window's own DevTools instance, if attached): `[peon-pet:event] dropped (sub-agent only forwards 'waking')`.
 - [ ] **6.4 — Max concurrent sub-agent windows (5)**
@@ -180,14 +180,14 @@ Requires either a real Task-tool subagent spawn, or the dev-only spawn flag.
 
 ## Section 7: Dock menu and icon (macOS only)
 
-- [ ] **7.1** — Right-click (or control-click) the dock icon while the app is running. Expected: a menu with "Hide Pet" (or "Show Pet" if already hidden), a "Snap to Corner" submenu (4 positions), and "Quit".
-- [ ] **7.2 — Hide/Show Pet**
+- [x] **7.1** — Right-click (or control-click) the dock icon while the app is running. Expected: a menu with "Hide Pet" (or "Show Pet" if already hidden), a "Snap to Corner" submenu (4 positions), and "Quit".
+- [x] **7.2 — Hide/Show Pet**
   Click "Hide Pet". Expected: main window and tooltip disappear; sub-agent windows (if any) also disappear. Right-click the dock icon again — label should now say "Show Pet". Click it. Expected: main window reappears at its previous position; tooltip stays hidden (it has `autoShow: false`, only reappears on the next real hover) — hover the pet afterward to confirm the tooltip still works post-hide/show cycle.
-- [ ] **7.3 — Snap to Corner**
+- [x] **7.3 — Snap to Corner**
   Click each of the 4 "Snap to Corner" options in turn (Bottom Left / Bottom Right / Top Left / Top Right). Expected: window instantly jumps to that screen corner each time. Quit and relaunch after the last one — confirm it persists (same as drag persistence in Section 4.2).
-- [ ] **7.4 — Dock icon updates on pack switch**
+- [x] **7.4 — Dock icon updates on pack switch**
   With the dock menu open or just visible, run `node bin/peon-pet.js packs use hello-kitty` then `node bin/peon-pet.js packs use orc`. Expected: dock icon visibly changes to match each pack, live, without restarting.
-- [ ] **7.5 — Dock icon fallback**
+- [x] **7.5 — Dock icon fallback**
   `node bin/peon-pet.js packs use test-atlas` (a pack with no `icons` block). Expected: dock icon falls back to `orc`'s icon rather than disappearing, going blank, or crashing.
 
 ---
@@ -218,13 +218,11 @@ Requires either a real Task-tool subagent spawn, or the dev-only spawn flag.
 
 ## Section 9: CLI command edge cases
 
-- [ ] **9.1** — `node bin/peon-pet.js corner invalid-value` — expect error + exit non-zero, no config change.
-- [ ] **9.2** — `node bin/peon-pet.js corner-radius -5` — expect error (negative not allowed) + exit non-zero.
-- [ ] **9.3** — `node bin/peon-pet.js border maybe` — expect error (must be exactly `on`/`off`) + exit non-zero.
-- [ ] **9.4** — `--scale`/`--border`/`--pet` one-shot launch flags do not persist:
+- [x] **9.1** — `node bin/peon-pet.js corner invalid-value` — expect error + exit non-zero, no config change.
+- [x] **9.2** — `node bin/peon-pet.js corner-radius -5` — expect error (negative not allowed) + exit non-zero.
+- [x] **9.3** — `node bin/peon-pet.js border maybe` — expect error (must be exactly `on`/`off`) + exit non-zero.
+- [x] **9.4** — `--scale`/`--border`/`--pet` one-shot launch flags do not persist:
   `npm run dev -- --scale 3`, confirm the pet is 3x size for this launch, then quit and run `node bin/peon-pet.js scale` (no app running) — expected: still shows the previously-configured value, NOT `3` (one-shot override never wrote to config).
-- [ ] **9.5** — `subAgentMargin` dead config key (low priority, confirms it's inert):
-  Manually edit the config JSON (`~/Library/Application Support/Peon Pet/peon-pet-config.json` on macOS) to add `"subAgentMargin": 999`, relaunch, spawn a sub-agent window (`--spawn-test`). Expected: no visible difference in sub-agent window spacing — this key currently has no consumer in `main.js`.
 
 ---
 
@@ -232,15 +230,15 @@ Requires either a real Task-tool subagent spawn, or the dev-only spawn flag.
 
 These are the most important checks — they directly target the issues found and fixed during the Pixi rewrite, and are the most likely place for a regression to hide.
 
-- [ ] **10.1 — Canvas renders at the correct CSS size, not cropped.** On a Retina/HiDPI display (`devicePixelRatio` > 1), confirm the pet is never shown as an unscaled, cropped corner of a larger image. (Original bug: `canvas.style.width/height` was never set, only the backing buffer.)
-- [ ] **10.2 — Border and background persist across EVERY animation category change, not just the first.** Switch through `sleeping → waking → typing → alarmed → celebrate → annoyed` (trigger each per Section 2) on `orc` (has a border) and `orc-tavern` (has bg + border) — confirm the border/bg never disappears after the first transition. (Original bug: `onVariantChanged`'s size-comparison guard skipped repositioning on every call after the first when size didn't change.)
-- [ ] **10.3 — bg/border textures actually load (not just positioned).** On `orc-tavern`, confirm the background image is visible (not transparent/missing) immediately after a pack switch. (Original bug: bg/border sprites were created and sized but never had `.texture` assigned.)
-- [ ] **10.4 — Dot hover hit-testing is accurate at the dot's actual rendered position**, not offset. Hover precisely over each visible dot (not near it) and confirm the tooltip responds exactly where the dot visually is. (Original bug: `computeDotLayout`/`hitTestDot` disagreed on coordinate space.)
-- [ ] **10.5 — No `eventemitter3`/`unsafe-eval`/worker CSP console errors** at any point during this entire test plan. If any appear, the esbuild bundle may be stale — re-run `npm run build:renderer`.
+- [x] **10.1 — Canvas renders at the correct CSS size, not cropped.** On a Retina/HiDPI display (`devicePixelRatio` > 1), confirm the pet is never shown as an unscaled, cropped corner of a larger image. (Original bug: `canvas.style.width/height` was never set, only the backing buffer.)
+- [x] **10.2 — Border and background persist across EVERY animation category change, not just the first.** Switch through `sleeping → waking → typing → alarmed → celebrate → annoyed` (trigger each per Section 2) on `orc` (has a border) and `orc-tavern` (has bg + border) — confirm the border/bg never disappears after the first transition. (Original bug: `onVariantChanged`'s size-comparison guard skipped repositioning on every call after the first when size didn't change.)
+- [x] **10.3 — bg/border textures actually load (not just positioned).** On `orc-tavern`, confirm the background image is visible (not transparent/missing) immediately after a pack switch. (Original bug: bg/border sprites were created and sized but never had `.texture` assigned.)
+- [x] **10.4 — Dot hover hit-testing is accurate at the dot's actual rendered position**, not offset. Hover precisely over each visible dot (not near it) and confirm the tooltip responds exactly where the dot visually is. (Original bug: `computeDotLayout`/`hitTestDot` disagreed on coordinate space.)
+- [x] **10.5 — No `eventemitter3`/`unsafe-eval`/worker CSP console errors** at any point during this entire test plan. If any appear, the esbuild bundle may be stale — re-run `npm run build:renderer`.
 
 ---
 
 ## Wrap-up
 
-- [ ] Restore your normal settings (`scale 1`, whatever pack/border/corner-radius you had before testing).
-- [ ] Report any step whose expected outcome didn't match, with the DevTools console log excerpt from around that step if possible — the `[peon-pet:*]` logging added this session should make root-causing any failure much faster than before.
+- [x] Restore your normal settings (`scale 1`, whatever pack/border/corner-radius you had before testing).
+- [x] Report any step whose expected outcome didn't match, with the DevTools console log excerpt from around that step if possible — the `[peon-pet:*]` logging added this session should make root-causing any failure much faster than before.

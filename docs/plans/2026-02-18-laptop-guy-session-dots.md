@@ -1,5 +1,7 @@
 # Laptop Guy + Session Dots Implementation Plan
 
+**Status:** Completed — laptop-guy pack exists in `renderer/assets/laptop-guy/`; session dots implemented in `lib/session-tracker.js` and the renderer.
+
 > **For Claude:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task.
 
 **Goal:** Replace the placeholder peon sprite with the laptop-guy pixel art character (sleeping when idle, reacting to peon-ping events), add a row of session status dots above the avatar showing active vs idle Claude Code sessions, and fix critical bugs found in code review.

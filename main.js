@@ -471,6 +471,24 @@ let remoteInterval = null;
 function startPolling() {
   const remoteUrl = cfgMgr.getAppConfig().remoteUrl;
 
+  // Reset to a clean slate on every call — this runs on every renderer
+  // load (first boot and any later DevTools reload alike), not just once,
+  // so a reload never shows stale/duplicate dots left over from a
+  // previous load. Settings (pack/scale/border/etc, via cfgMgr) are
+  // untouched here — only session tracking resets. A fresh JsonlWatcher
+  // redoes its own startup scan over whatever real session files
+  // currently exist, so real activity repopulates this within moments —
+  // the same "picks up current state and updates in-time" behavior a
+  // full app restart already has.
+  if (pollingWatcher) pollingWatcher.stop();
+  if (heartbeatInterval) clearInterval(heartbeatInterval);
+  if (remoteInterval) clearInterval(remoteInterval);
+  tracker.prune(Infinity);
+  sessionCwds.clear();
+  remoteSessionIds.clear();
+  remoteLastEvents.clear();
+  sendSessionUpdate(Date.now());
+
   pollingWatcher = new JsonlWatcher();
 
   pollingWatcher.on('session-event', handleSessionEvent);
@@ -515,25 +533,35 @@ function startPolling() {
 }
 
 // --- Drag state ---
-let isDragging = false;
-let dragOffsetX = 0;
-let dragOffsetY = 0;
-let ignoringMouse = true;  // tracks last setIgnoreMouseEvents value
+// drag-start/drag-stop fire from whichever window's renderer the user
+// actually clicked — main or a sub-agent, since app.mjs wires the same
+// pointerdown/up listeners in every window regardless of subAgent status.
+// Resolving event.sender to the right WindowManager key (instead of
+// hardcoding 'main') matters even though sub-agent windows aren't
+// draggable (isDraggable: false, so wm's own 'drag-start' handler no-ops
+// for them): previously every drag-start was blindly applied to 'main'
+// no matter which window sent it, so clicking a sub-agent silently
+// hijacked the main window into a drag it never locally started —
+// its own renderer's `dragging` flag stayed false, so the real mouseup
+// (delivered to whichever window the cursor ends up over) never matched
+// a pending drag there, 'drag-stop' was never sent, and the WindowManager
+// kept moving 'main' to follow the cursor forever.
+function keyForSender(sender) {
+  if (win && !win.isDestroyed() && win.webContents === sender) return 'main';
+  for (const [sessionId, subWin] of subAgentWindows) {
+    if (!subWin.isDestroyed() && subWin.webContents === sender) return sessionId;
+  }
+  return null;
+}
 
-ipcMain.on('drag-start', () => {
-  if (!win || win.isDestroyed()) return;
-  isDragging = true;
-  const { x: cx, y: cy } = screen.getCursorScreenPoint();
-  const [wx, wy] = win.getPosition();
-  dragOffsetX = cx - wx;
-  dragOffsetY = cy - wy;
-  wm.emit('drag-start', 'main');
-  ignoringMouse = wm.getState('main')?.ignoreMouseEvents ?? false;
+ipcMain.on('drag-start', (event) => {
+  const key = keyForSender(event.sender);
+  if (key) wm.emit('drag-start', key);
 });
 
-ipcMain.on('drag-stop', () => {
-  isDragging = false;
-  wm.emit('drag-stop', 'main');
+ipcMain.on('drag-stop', (event) => {
+  const key = keyForSender(event.sender);
+  if (key) wm.emit('drag-stop', key);
 });
 
 ipcMain.on('show-tooltip', (_event, { html, x, y }) => {
@@ -781,7 +809,6 @@ function createWindow() {
 
   // Reset drag if renderer reloads or crashes
   win.webContents.on('did-finish-load', () => {
-    isDragging = false;
     wm.emit('drag-stop', 'main');
   });
 
@@ -797,8 +824,17 @@ function createWindow() {
     tooltipWin = null;
   });
 
-  // Start polling once window is ready
-  win.webContents.once('did-finish-load', () => {
+  // Re-send peon-config on every load, not just the first — a DevTools
+  // reload (Cmd+R) re-runs renderer/app.mjs from scratch with no sprite and
+  // no pack config of its own; without this, the renderer is stuck on the
+  // #loading spinner forever (initScene() only runs from the onConfig
+  // handler). startPolling() also now runs on every load (it resets
+  // session state itself — see its definition) so a reload never shows
+  // stale/duplicate dots left over from before it, matching what a full
+  // app restart already does. Only the --spawn-test dummies stay gated to
+  // the first load — respawning them on every reload would be noisy.
+  let spawnTestDone = false;
+  win.webContents.on('did-finish-load', () => {
     win.webContents.send('peon-config', {
       subAgent: false,
       scale,
@@ -810,7 +846,8 @@ function createWindow() {
     startPolling();
 
     // Dev-only: spawn dummy sub-agents for visual testing
-    if (process.argv.includes('--spawn-test')) {
+    if (!spawnTestDone && process.argv.includes('--spawn-test')) {
+      spawnTestDone = true;
       const dummyIds = ['dummy-1', 'dummy-2', 'dummy-3'];
       for (const id of dummyIds) {
         dummySessionIds.add(id);
