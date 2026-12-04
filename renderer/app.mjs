@@ -311,7 +311,7 @@ window.peonBridge.onEvent(({ anim, event }) => {
 });
 
 window.peonBridge.onSessionUpdate(({ sessions }) => {
-  log('ipc', 'session-update received', { count: sessions.length, hot: sessions.filter((s) => s.hot).length, warm: sessions.filter((s) => s.warm).length });
+  log('ipc', 'session-update received', { count: sessions.length, hot: sessions.filter((s) => s.hot).length, warm: sessions.filter((s) => s.warm).length, cold: sessions.filter((s) => s.cold).length });
   player.updateDots(sessions);
   redrawDots();
   // anySessionActive matches renderer/app.js:663 exactly: `hot` only, never

@@ -155,25 +155,36 @@ describe('buildSessionStates', () => {
     });
   }
 
-  test('session active 5 s ago is hot and warm', () => {
+  test('session active 5 s ago is hot, not warm, not cold', () => {
     const entries = makeEntries([5_000]);
     const states  = buildSessionStates(entries, 1_000_000, HOT_MS, WARM_MS, 5);
     expect(states[0].hot).toBe(true);
-    expect(states[0].warm).toBe(true);
+    expect(states[0].warm).toBe(false);
+    expect(states[0].cold).toBe(false);
   });
 
-  test('session active 60 s ago is not hot but is warm', () => {
+  test('session active 60 s ago is not hot but is warm, not cold', () => {
     const entries = makeEntries([60_000]);
     const states  = buildSessionStates(entries, 1_000_000, HOT_MS, WARM_MS, 5);
     expect(states[0].hot).toBe(false);
     expect(states[0].warm).toBe(true);
+    expect(states[0].cold).toBe(false);
   });
 
-  test('session active 5 min ago is neither hot nor warm', () => {
+  test('session active 5 min ago is cold (neither hot nor warm)', () => {
     const entries = makeEntries([5 * 60_000]);
     const states  = buildSessionStates(entries, 1_000_000, HOT_MS, WARM_MS, 5);
     expect(states[0].hot).toBe(false);
     expect(states[0].warm).toBe(false);
+    expect(states[0].cold).toBe(true);
+  });
+
+  test('hot, warm, and cold are mutually exclusive — exactly one is true per session', () => {
+    const entries = makeEntries([5_000, 60_000, 5 * 60_000]);
+    const states  = buildSessionStates(entries, 1_000_000, HOT_MS, WARM_MS, 5);
+    for (const s of states) {
+      expect([s.hot, s.warm, s.cold].filter(Boolean).length).toBe(1);
+    }
   });
 
   test('returns most recently active first', () => {
@@ -195,12 +206,13 @@ describe('buildSessionStates', () => {
     expect(states.length).toBe(5);
   });
 
-  test('each state has id, hot, warm fields', () => {
+  test('each state has id, hot, warm, cold fields', () => {
     const entries = makeEntries([1000]);
     const states  = buildSessionStates(entries, 1_000_000, HOT_MS, WARM_MS, 5);
     expect(states[0]).toHaveProperty('id');
     expect(states[0]).toHaveProperty('hot');
     expect(states[0]).toHaveProperty('warm');
+    expect(states[0]).toHaveProperty('cold');
   });
 
   test('returns empty array for empty entries', () => {
