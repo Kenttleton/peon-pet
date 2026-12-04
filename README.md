@@ -1,8 +1,8 @@
 # peon-pet
 
-A macOS desktop pet for [Peon-Ping](https://peonping.com) — an orc that reacts to your Claude Code events with sprite animations. Built on Electron + Three.js.
+A macOS desktop pet for [Peon-Ping](https://peonping.com) — an orc that reacts to your Claude Code events with sprite animations. Built on Electron + PixiJS.
 
-<video src="https://github.com/user-attachments/assets/7fd9a2cb-d227-49ad-8ccc-7953ec392a2d" autoplay loop muted playsinline width="400"></video>
+<video src="https://github.com/user-attachments/assets/7fd9a2cb-d227-49ad-8ccc-7953ec392a2d" controls autoplay loop muted playsinline width="400"></video>
 
 Sits in the bottom-left corner of your screen, floats over all windows, and ignores mouse clicks (hover for tooltips).
 
@@ -100,10 +100,11 @@ The orc stays in typing mode while any session is actively working (event within
 
 Up to 10 glowing orbs appear above the orc — one per tracked Claude Code session:
 
-- **Bright pulsing green** — active (event within last 30 s)
+- **Bright green** — active (event within last 30 s)
 - **Dim green** — idle (last event 30 s–2 min ago)
+- **Gray** — cold (last event 2–4 min ago)
 
-Sessions are removed when Claude Code fires `SessionEnd`, or automatically after 10 min of inactivity.
+Sessions are removed when Claude Code fires `SessionEnd`, or automatically after 4 min of inactivity.
 
 Hover over a dot to see the project folder and status. Hover anywhere on the widget to see all active project names.
 
@@ -120,24 +121,20 @@ npm run build  # build Peon Pet.app to dist/mac-arm64/ for peon-pet install
 npm test       # runs Jest test suite
 ```
 
-Simulate an event by writing to the peon-ping state file:
+Simulate an event without a real Claude Code session by writing directly to a
+fake session file under `~/.claude/projects/` — `lib/jsonl-watcher.js` polls
+any UUID-named `.jsonl` file there:
 
 ```bash
-python3 -c "
-import json, time, os, uuid
-f = os.path.expanduser('~/.claude/hooks/peon-ping/.state.json')
-try: state = json.load(open(f))
-except: state = {}
-state['last_active'] = {
-  'session_id': str(uuid.uuid4()),
-  'timestamp': time.time(),
-  'event': 'PermissionRequest'
-}
-json.dump(state, open(f, 'w'))
-"
+mkdir -p ~/.claude/projects/test-project
+SESSION_FILE=~/.claude/projects/test-project/$(uuidgen | tr '[:upper:]' '[:lower:]').jsonl
+touch "$SESSION_FILE"   # brand-new file → fires SessionStart ("waking")
+
+echo '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{}}]}}' >> "$SESSION_FILE"
+# ...left pending ~7s with no matching tool_result → fires PermissionRequest ("alarmed")
 ```
 
-Valid events: `SessionStart`, `SessionEnd`, `Stop`, `UserPromptSubmit`, `PermissionRequest`, `PostToolUseFailure`, `PreCompact`
+Valid events: `SessionStart`, `SessionEnd`, `Stop`, `UserPromptSubmit`, `PermissionRequest`, `PostToolUseFailure`, `PreCompact`. See `docs/superpowers/plans/2026-10-01-renderer-rewrite-feature-test-plan.md` Section 2 for the exact trigger for each.
 
 ## Pets
 
