@@ -279,9 +279,10 @@ const tracker = createSessionTracker();
 const sessionCwds = new Map();  // session_id → cwd string
 const remoteSessionIds = new Set();
 const remoteLastEvents = new Map();  // session_id → last event string
-const SESSION_PRUNE_MS = 10 * 60 * 1000;  // 10min — prune cold sessions
 const HOT_MS  = 30 * 1000;       // 30s  — actively working right now
 const WARM_MS = 2 * 60 * 1000;   // 2min — session open but idle
+const COLD_MS = 2 * 60 * 1000;   // 2min — cold grace period after warm ends, before pruning
+const SESSION_PRUNE_MS = WARM_MS + COLD_MS;  // cascades off WARM_MS: 4min total from last activity to prune
 
 async function readRemoteState(baseUrl) {
   try {
@@ -414,11 +415,6 @@ function handleSessionEvent({ sessionId, event, cwd, timestamp }) {
     if (cwd) sessionCwds.set(sessionId, cwd);
   }
 
-  tracker.prune(now - SESSION_PRUNE_MS);
-  for (const id of sessionCwds.keys()) {
-    if (!tracker.entries().some(([sid]) => sid === id)) sessionCwds.delete(id);
-  }
-
   sendSessionUpdate(now);
 
   const anim = EVENT_TO_ANIM[event];
@@ -485,7 +481,10 @@ function startPolling() {
 
   pollingWatcher.start();
 
-  // Heartbeat: refresh session hot/warm status so the pet correctly decays.
+  // Heartbeat: refresh session hot/warm status so the pet correctly decays,
+  // and prune sessions that have gone cold past SESSION_PRUNE_MS — this is the
+  // only place pruning happens, so a cold dot clears on its own timer instead
+  // of waiting on the next unrelated session event to trigger a check.
   // Sessions with pending tools are kept hot so the pet stays awake during long tool runs.
   // Also runs the TTL sweep for sub-agent windows whose SubagentStop never fired.
   heartbeatInterval = setInterval(() => {
@@ -498,7 +497,11 @@ function startPolling() {
       subAgentCreatedAt.delete(key);
     }
 
-    if (tracker.entries().length === 0) return;
+    tracker.prune(now - SESSION_PRUNE_MS);
+    for (const id of sessionCwds.keys()) {
+      if (!tracker.entries().some(([sid]) => sid === id)) sessionCwds.delete(id);
+    }
+
     for (const sessionId of pollingWatcher.getActiveSessionIds()) {
       tracker.update(sessionId, now);
     }
