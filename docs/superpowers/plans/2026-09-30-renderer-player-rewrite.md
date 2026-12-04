@@ -1,5 +1,7 @@
 # Renderer/Player Rewrite Implementation Plan
 
+**Status:** Completed — `player.js`/`app.js` were created as `renderer/player.mjs`/`renderer/app.mjs`; `pixi.js` added, `three` removed; `tests/player.test.mjs` exists and the full suite (331 tests) passes. Outstanding: the manual QA pass in `docs/superpowers/plans/2026-10-01-renderer-rewrite-feature-test-plan.md` has not been run yet.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Replace Three.js with PixiJS in the renderer, split `renderer/app.js` into a shared, testable `renderer/player.js` (pure player logic) and a thin `renderer/app.js` (per-window IPC/DOM bootstrap), fix the frame-accumulator animation bug, unify hot-reload teardown across all layers, and add `Cache-Control` to the `peon-asset://` protocol handler.

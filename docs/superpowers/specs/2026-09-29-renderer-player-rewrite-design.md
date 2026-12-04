@@ -1,6 +1,6 @@
 # Renderer/Player Rewrite Design
 
-**Status:** Draft — pending user review
+**Status:** Completed — implemented as `renderer/player.mjs` + `renderer/app.mjs`, `pixi.js` dependency added, `three` removed, `lib/asset-headers.js` adds the `Cache-Control` header described below. Manual smoke-testing against this work is tracked separately in `docs/superpowers/plans/2026-10-01-renderer-rewrite-feature-test-plan.md` (not yet run).
 
 **Context:** While reviewing the window-registry plan (`docs/superpowers/plans/2026-09-28-window-registry.md`), the user asked how the renderer reacts to state changes and whether the renderer needs to be more efficient given it's duplicated per window. Investigation surfaced three separable problems, of which this spec addresses one:
 

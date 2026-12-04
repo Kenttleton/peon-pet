@@ -1,5 +1,6 @@
 # Robot Pack Design
 
+**Status:** Waiting on artwork — no sprite/sheet assets exist yet; nothing to implement until art is delivered.
 **Date:** 2026-09-24
 **Pack name:** `robot`
 **Branch:** feat/ceap-animation-pack

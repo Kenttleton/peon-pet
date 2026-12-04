@@ -1,5 +1,7 @@
 # Config Manager Implementation Plan
 
+**Status:** Completed — implemented as `lib/config-manager.js` (`main.js` and all CLI files migrated off `pet-config`; `lib/pet-config.js` deleted).
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Replace `lib/pet-config.js` with `lib/config-manager.js` — absorbing its raw `fs` I/O directly and adding typed, namespaced accessors for two concerns: **window state** (position, snap corner) and **app config** (pet, scale, border, cornerRadius, remoteUrl, subAgentMargin). Migrate `main.js` and all CLI files off `pet-config` imports; delete `pet-config.js` and its test.

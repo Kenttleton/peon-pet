@@ -1,5 +1,6 @@
 # Witch Pack Design
 
+**Status:** Waiting on artwork — no sprite/sheet assets exist yet; nothing to implement until art is delivered.
 **Date:** 2026-09-24
 **Pack name:** `witch`
 **Branch:** feat/ceap-animation-pack

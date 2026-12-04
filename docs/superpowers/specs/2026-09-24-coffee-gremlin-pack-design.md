@@ -1,5 +1,6 @@
 # Coffee Gremlin Pack Design
 
+**Status:** Waiting on artwork — no sprite/sheet assets exist yet; nothing to implement until art is delivered.
 **Date:** 2026-09-24
 **Pack name:** `coffee-gremlin`
 **Branch:** feat/ceap-animation-pack

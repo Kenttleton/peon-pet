@@ -1,5 +1,7 @@
 # Window Manager Implementation Plan
 
+**Status:** Completed — implemented as `lib/window-manager.js`, wired into `main.js`.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Build a generic, event-driven `WindowManager` in `lib/window-manager.js` that is the single authority over window visibility, position, mouse-passthrough state, group membership, LIFO activity ordering, and position persistence — then wire it into `main.js` to fix the tooltip-persists-on-hide bug and lay the foundation for the radial sub-agent layout.

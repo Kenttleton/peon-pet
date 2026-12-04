@@ -15,9 +15,9 @@ npm test                 # confirm the full suite is green before manual testing
 
 ## Section 0: Baseline sanity
 
-- [ ] **0.1** — Run `node bin/peon-pet.js status` (no app running). Expected: prints `pack`/`dir`/`scale`/`border`/`corner`/`radius`/`remote` with no error (this was broken before today's fix — confirm it's fixed).
-- [ ] **0.2** — Run `node bin/peon-pet.js status --verbose`. Expected: additionally prints `config:` (a real file path) and `service: not installed` (unless you've run `peon-pet install` before).
-- [ ] **0.3** — Run `npm run dev`. Expected: the pet window opens, renders the currently-configured pack's sleeping animation, no console errors. Open DevTools (should auto-open in `--dev` mode) and confirm no red errors in the Console tab.
+- [x] **0.1** — Run `node bin/peon-pet.js status` (no app running). Expected: prints `pack`/`dir`/`scale`/`border`/`corner`/`radius`/`remote` with no error (this was broken before today's fix — confirm it's fixed).
+- [x] **0.2** — Run `node bin/peon-pet.js status --verbose`. Expected: additionally prints `config:` (a real file path) and `service: not installed` (unless you've run `peon-pet install` before).
+- [x] **0.3** — Run `npm run dev`. Expected: the pet window opens, renders the currently-configured pack's sleeping animation, no console errors. Open DevTools (should auto-open in `--dev` mode) and confirm no red errors in the Console tab.
 
 ---
 
@@ -25,35 +25,35 @@ npm test                 # confirm the full suite is green before manual testing
 
 Switch through every bundled pack and confirm each renders distinctly. Use `node bin/peon-pet.js packs use <name>` while the app is running — this should hot-swap with **no restart**.
 
-- [ ] **1.1 — `orc` (baseline, has border, no bg, 6 categories, density 3.4)**
+- [x] **1.1 — `orc` (baseline, has border, no bg, 6 categories, density 3.4)**
   `node bin/peon-pet.js packs use orc`
   Expected: pet updates within ~1s to the orc sprite; wooden bordered frame with corner brackets appears; dock icon changes to the orc icon (macOS).
 
-- [ ] **1.2 — `hello-kitty` (has border, pink dot colors, density 1.7)**
+- [x] **1.2 — `hello-kitty` (has border, pink dot colors, density 1.7)**
   `node bin/peon-pet.js packs use hello-kitty`
   Expected: sprite changes, border frame changes style, dock icon changes. Trigger a session dot (see Section 3) and confirm it renders pink (`rgba(255,105,180,...)`), not the default green.
 
-- [ ] **1.3 — `capybara` (has border, amber dot colors, density 1.7)**
+- [x] **1.3 — `capybara` (has border, amber dot colors, density 1.7)**
   `node bin/peon-pet.js packs use capybara`
   Expected: sprite/border/icon change; dots render amber.
 
-- [ ] **1.4 — `orc-tavern` (has border AND a background layer — the only pack with `bg`, 10 frames/row instead of 6, no custom dot_colors)**
+- [x] **1.4 — `orc-tavern` (has border AND a background layer — the only pack with `bg`, 10 frames/row instead of 6, no custom dot_colors)**
   `node bin/peon-pet.js packs use orc-tavern`
   Expected: background image visible behind the sprite (zIndex layering: bg behind sprite, border in front — confirm no z-order glitches); animation plays smoothly despite the different frame count (10 vs 6); session dots render in the **default** green (this pack has no `dot_colors` — confirms the "reset to defaults per pack" fix from earlier in this session).
 
-- [ ] **1.5 — `test-atlas` (no border, no bg, no dock icons, all 6 categories, very low density 0.3)**
+- [x] **1.5 — `test-atlas` (no border, no bg, no dock icons, all 6 categories, very low density 0.3)**
   `node bin/peon-pet.js packs use test-atlas`
   Expected: no border frame drawn (pack has none); dock icon falls back to `orc`'s icon (pack has no `icons` block — confirms cross-pack fallback works for icons specifically, while sprite/border/bg never fall back per CEAP spec); window noticeably larger than `orc` at the same scale (density 0.3 vs 3.4 — same raw pixels, much bigger displayed size).
 
-- [ ] **1.6 — `laptop-guy` (no border, only 4 categories — missing celebrate/annoyed, density 1.1)**
+- [x] **1.6 — `laptop-guy` (no border, only 4 categories — missing celebrate/annoyed, density 1.1)**
   `node bin/peon-pet.js packs use laptop-guy`
   Expected: renders normally for sleeping/waking/typing/alarmed. Now trigger a `celebrate` or `annoyed` event (see Section 2.6/2.7) — **expected: no visible reaction at all**, pet keeps doing whatever it was already doing. This is the CEAP category-fallback rule; confirm via DevTools console that `[peon-pet:state] anim` does NOT log a transition when this happens (the event is silently absorbed, not forwarded as a no-op — check for an absence of a new `anim` log line after the triggering event fires).
 
-- [ ] **1.7 — Unknown pack name**
+- [x] **1.7 — Unknown pack name**
   `node bin/peon-pet.js packs use definitely-not-a-real-pack`
   Expected: CLI prints an error and lists available bundled packs; exits non-zero; does **not** change the running app's pack (switch back to a known pack afterward and confirm the app didn't silently break).
 
-- [ ] **1.8 — `packs list`**
+- [x] **1.8 — `packs list`**
   `node bin/peon-pet.js packs list`
   Expected: prints "Bundled:" section with all 6 names, "Custom (~/.openpeon/pets):" section (likely empty unless you have custom packs), and a `*` prefix next to whichever pack is currently active in config.
 
@@ -74,24 +74,24 @@ Keep that `$SESSION_FILE` variable for the rest of this section (re-export it if
 
 Switch to `orc` first (`node bin/peon-pet.js packs use orc`) so all 6 categories are available for this section.
 
-- [ ] **2.1 — `SessionStart` → `waking`**
+- [x] **2.1 — `SessionStart` → `waking`**
   This fires automatically the moment `$SESSION_FILE` is first discovered as a brand-new file (`lib/jsonl-watcher.js`'s `_registerFile`/`SessionStart` vs `SessionSeen` distinction — only a file that didn't exist at startup scan time emits `SessionStart`). If you created the file *after* `npm run dev` was already running, this should have already fired during setup above — check DevTools history. If you need to re-trigger it, quit the app, delete `$SESSION_FILE`, relaunch `npm run dev`, then recreate the file.
   Expected: pet plays `waking` once, then settles into `sleeping` (no activity yet). DevTools: `[peon-pet:ipc] peon-event received {anim: waking, event: SessionStart}` followed by `[peon-pet:state] anim {from: sleeping, to: waking}`.
 
-- [ ] **2.2 — `UserPromptSubmit` → `typing`**
+- [x] **2.2 — `UserPromptSubmit` → `typing`**
   ```bash
   echo '{"type":"assistant","message":{"content":[{"type":"text","text":"hello"}]}}' >> "$SESSION_FILE"
   ```
   Expected: pet plays `typing`. DevTools shows the IPC + anim-change log pair.
 
-- [ ] **2.3 — `PermissionRequest` → `alarmed`**
+- [x] **2.3 — `PermissionRequest` → `alarmed`**
   ```bash
   echo '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_test1","name":"Bash","input":{}}]}}' >> "$SESSION_FILE"
   ```
   This arms a 7-second timer (`PERMISSION_TIMEOUT_MS`, `lib/jsonl-watcher.js:12`) that only fires `PermissionRequest` if the tool is *still* pending (no matching `tool_result` appended) when it elapses — don't do step 2.4 with this same `toolu_test1` id first, or the timer cancels silently.
   Expected: after ~7s with nothing else appended, pet plays `alarmed`. Confirm the delay is real (not instant).
 
-- [ ] **2.4 — `PostToolUseFailure` → `annoyed`**
+- [x] **2.4 — `PostToolUseFailure` → `annoyed`**
   ```bash
   echo '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_test2","name":"Bash","input":{}}]}}' >> "$SESSION_FILE"
   echo '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_test2","is_error":true,"content":"failed"}]}}' >> "$SESSION_FILE"
@@ -99,7 +99,7 @@ Switch to `orc` first (`node bin/peon-pet.js packs use orc`) so all 6 categories
   The `tool_use_id` in the second line must match the `id` from the first (this is how `jsonl-watcher.js` resolves the pending tool and also clears its permission timer — `_handleUser`, `lib/jsonl-watcher.js:302-320`).
   Expected: pet plays `annoyed` shortly after the second line (no 7s wait needed here, since this isn't the permission-timeout path).
 
-- [ ] **2.5 — `Stop` → `celebrate`**
+- [x] **2.5 — `Stop` → `celebrate`**
   ```bash
   echo '{"type":"system","subtype":"turn_duration"}' >> "$SESSION_FILE"
   ```
@@ -108,25 +108,25 @@ Switch to `orc` first (`node bin/peon-pet.js packs use orc`) so all 6 categories
 - [ ] **2.6 — `PreCompact` → `alarmed` (remote-relay only — confirm this is NOT reachable via JSONL)**
   Per the codebase inventory, `jsonl-watcher.js` never emits `PreCompact` locally. Skip triggering it here; it's covered in Section 10 (remote relay) instead. This step is just a note: if you see `alarmed` fire without triggering 2.3/2.4 above, investigate — it may mean something is miswired.
 
-- [ ] **2.7 — Reaction-animation loop count**
+- [x] **2.7 — Reaction-animation loop count**
   While triggering 2.2–2.5, watch the animation play through its full loop count (each category's `loops` value in `openpeon.json`, e.g. `typing`/`alarmed`/`celebrate`/`annoyed` all specify `loops: ` implicitly via the reaction-hold logic — default 3 total passes) before settling back to idle. Confirm it does NOT play one extra loop (this was a bug found and fixed during the rewrite — `remainingLoops = loops - 1`, not `loops`).
 
-- [ ] **2.8 — Waking guard (don't re-wake if already awake)**
+- [x] **2.8 — Waking guard (don't re-wake if already awake)**
   While the pet is actively `typing` (not sleeping), trigger another `SessionStart` event (another fake `waking` event). Expected: **no visible effect** — the pet keeps typing, does not replay the waking animation. DevTools: `[peon-pet:event] dropped ('waking' ignored — already awake)`.
 
-- [ ] **2.9 — Auto-sleep after 30s idle**
+- [x] **2.9 — Auto-sleep after 30s idle**
   Let the pet sit with no new events for 30+ seconds after it's in a non-sleeping state with no active sessions. Expected: pet returns to `sleeping`. DevTools: `[peon-pet:idle] timer armed (30s)` when the timer was set, then `[peon-pet:state] anim {from: ..., to: sleeping}` ~30s later.
 
 ---
 
 ## Section 3: Session dots and tooltip
 
-- [ ] **3.1** — With at least one fake session tracked (from Section 2), hover the mouse over the pet (main window only, not sub-agent). Expected: a tooltip window appears near the cursor showing either per-dot detail (if hovering directly over a dot) or an aggregate summary.
-- [ ] **3.2** — Hover directly over a single session dot. Expected: tooltip shows `<folder-name> • active|idle|cold` colored to match the pack's `dot_colors`.
-- [ ] **3.3** — Move the mouse off the pet entirely. Expected: tooltip disappears.
-- [ ] **3.4** — Start dragging the pet (press and hold). Expected: any visible tooltip disappears immediately, and does not reappear until you release and hover again.
+- [x] **3.1** — With at least one fake session tracked (from Section 2), hover the mouse over the pet (main window only, not sub-agent). Expected: a tooltip window appears near the cursor showing either per-dot detail (if hovering directly over a dot) or an aggregate summary.
+- [x] **3.2** — Hover directly over a single session dot. Expected: tooltip shows `<folder-name> • active|idle|cold` colored to match the pack's `dot_colors`.
+- [x] **3.3** — Move the mouse off the pet entirely. Expected: tooltip disappears.
+- [x] **3.4** — Start dragging the pet (press and hold). Expected: any visible tooltip disappears immediately, and does not reappear until you release and hover again.
 - [ ] **3.5** — With zero tracked sessions, hover the pet. Expected: tooltip shows literally "Peon Pet" (no sessions text).
-- [ ] **3.6** — Confirm dot count matches actual tracked sessions, not an inflated number. Per this session's investigation, a session dot persists for up to **10 minutes** after its last activity (not a bug) — if you see more dots than expected, check whether they correspond to genuinely recent activity (including this very terminal session) before assuming it's wrong.
+- [x] **3.6** — Confirm dot count matches actual tracked sessions, not an inflated number. Per this session's investigation, a session dot persists for up to **10 minutes** after its last activity (not a bug) — if you see more dots than expected, check whether they correspond to genuinely recent activity (including this very terminal session) before assuming it's wrong.
 
 ---
 
