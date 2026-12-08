@@ -7,6 +7,7 @@ const { registerPacksCommand } = require('../lib/cli/packs');
 const { registerSettingsCommands } = require('../lib/cli/settings');
 const { registerStatusCommand } = require('../lib/cli/status');
 const { registerServiceCommands } = require('../lib/cli/service');
+const { registerSubagentLayoutCommand } = require('../lib/cli/subagent-layout');
 
 const program = new Command();
 
@@ -22,5 +23,6 @@ registerPacksCommand(program);
 registerSettingsCommands(program);
 registerStatusCommand(program);
 registerServiceCommands(program);
+registerSubagentLayoutCommand(program);
 
 program.parse(process.argv);
