@@ -175,6 +175,18 @@ Requires either a real Task-tool subagent spawn, or the dev-only spawn flag.
   If feasible, spawn 6+ concurrent Task-tool subagents (or temporarily hack the dev spawn-test to try 6). Expected: only 5 windows ever appear at once; the 6th silently doesn't get a window until one of the first 5 closes.
 - [ ] **6.5 — Sub-agent TTL garbage collection**
   Not easily testable without waiting 10 minutes or manipulating the system clock — skip unless you have a specific reason to suspect this is broken. Note for awareness: a sub-agent window whose `SubagentStop` event never fires should still self-destroy after 10 minutes via the heartbeat GC.
+- [ ] **6.6 — Radial layout (default) follows main window on move and resize**
+  `npm run dev -- --spawn-test`. Confirm 3 sub-agent windows appear at the 3/1/11 o'clock positions around the main pet. Drag the main window — confirm they track it. `peon-pet scale 2` while visible — confirm they stay correctly spaced at the new size.
+- [ ] **6.7 — Switching layouts repositions live**
+  While sub-agents are visible, run `peon-pet subagent-layout use linear-right`. Expected: within about a second (same hot-reload debounce as other config changes), they rearrange into a vertical line to the right of main.
+- [ ] **6.8 — `subagent-limit` caps below the layout's own slot count**
+  With `radial` active (6 slots) and 3+ dummy/real sub-agents running, `peon-pet subagent-limit 1` — expect only 1 visible. `peon-pet subagent-limit 0` — expect none visible, even with active sub-agents running. `peon-pet subagent-limit unlimited` — expect normal behavior restored.
+- [ ] **6.9 — Independent scale confirmation**
+  `peon-pet subagent-scale 0.3` then `peon-pet scale 2` (in either order). Expected: sub-agent windows are smaller relative to the (now large) main pet, not simply half its size — confirms the two scales are independent, not coupled.
+- [ ] **6.10 — A 4th concurrent sub-agent demotes the least-recently-active one**
+  Spawn 4+ real or dummy sub-agents in quick succession. Expected: only up to the effective cap are ever shown; the oldest-activity one is destroyed (not left behind) when a new one arrives; it reappears if it becomes most-recently-active again before despawning for real.
+- [ ] **6.11 — A real foreground subagent's own completion stops only that one**
+  With two real concurrent Task-tool subagents (at least one foreground), confirm one finishing doesn't despawn the other — the bug the old blanket `turn_duration` clear caused.
 
 ---
 
