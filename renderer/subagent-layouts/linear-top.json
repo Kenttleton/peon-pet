@@ -1,0 +1,8 @@
+{
+  "name": "linear-top",
+  "slots": [
+    { "relativeTo": -1, "offset": { "stepCount": 1, "angleDeg": 0,   "zIndex": 1 } },
+    { "relativeTo": 0,  "offset": { "stepCount": 1, "angleDeg": 270, "zIndex": 0 } },
+    { "relativeTo": 0,  "offset": { "stepCount": 1, "angleDeg": 90,  "zIndex": 0 } }
+  ]
+}
