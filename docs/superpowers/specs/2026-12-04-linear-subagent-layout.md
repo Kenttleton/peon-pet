@@ -1,6 +1,6 @@
 # Linear Sub-Agent Layout
 
-**Status:** TODO — not started.
+**Status:** Superseded — see `docs/superpowers/specs/2026-12-07-subagent-layout-polar-chain-design.md`. The fixed-corner-stack-vs-main-window problem this doc identified still stands, but the shared-vs-fixed-angle placement model here was replaced by a data-only, chain-relative polar format.
 
 **Date:** 2026-12-04
 

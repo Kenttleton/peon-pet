@@ -1,7 +1,7 @@
 # Radial Sub-Agent Pet Placement & Lifecycle Fix
 
 Date: 2026-09-25
-Status: Approved for planning
+Status: Superseded (placement math only) — see `docs/superpowers/specs/2026-12-07-subagent-layout-polar-chain-design.md`. §1/§2/§4/§5 (activity tracking, ranking, despawn fix, config propagation) are unaffected and still apply; only §3's placement formula is replaced.
 
 ## Problem
 

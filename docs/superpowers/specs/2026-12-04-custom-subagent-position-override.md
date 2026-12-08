@@ -1,7 +1,6 @@
 # Custom Sub-Agent Position Override
 
-**Status:** TODO — not started. Depends on an automatic layout mode
-existing to override (see §0 below) — pick that up first.
+**Status:** Superseded and dropped — see `docs/superpowers/specs/2026-12-07-subagent-layout-polar-chain-design.md`. Drag-to-reposition is out of scope entirely now; customization happens by hand-editing a layout file, the same way a pet pack is customized. No override mechanism, no live-saved working copy.
 
 **Date:** 2026-12-04 (drafted inline as §6 of
 `2026-09-25-radial-subagent-pets-design.md`, split into its own spec so
