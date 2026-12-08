@@ -16,6 +16,10 @@ const { ConfigManager } = require('./lib/config-manager');
 const { WindowManager, createMainWindowState, createTooltipWindowState, createSubAgentWindowState } = require('./lib/window-manager');
 const { withCacheHeaders } = require('./lib/asset-headers');
 const { initLogger, tagConsoleMessages } = require('./lib/logger');
+const { rankSubagents, reconcileSubagentWindows } = require('./lib/subagent-ranking');
+const { resolveSlotPositions } = require('./lib/subagent-layout-engine');
+const { loadLayoutFromDir } = require('./lib/subagent-layout-file');
+const { getBundledSubagentLayoutsDir, getCustomSubagentLayoutsDir } = require('./lib/paths');
 
 const cfgMgr = new ConfigManager();
 const IS_DEV = process.argv.includes('--dev');
@@ -36,11 +40,15 @@ protocol.registerSchemesAsPrivileged([
 let win;
 let petVisible = true;
 const subAgentWindows = new Map(); // session_id → BrowserWindow
-const subAgentCreatedAt = new Map(); // session_id → creation timestamp (ms)
 const dummySessionIds = new Set(); // dev-only: protected from sync cleanup
-const MAX_SUB_AGENT_WINDOWS = 5;
-const SUB_AGENT_BASE_Y_OFFSET = 170; // px from bottom of work area to main pet
 const SUB_AGENT_TTL_MS = 10 * 60 * 1000; // 10 min — destroy stale windows if SubagentStop never fired
+
+// Tracked roster of known sub-agents, independent of window existence — a
+// demoted (ranked-out) sub-agent keeps its entry here (and its activity
+// history) even while it has no window; only a real SubagentStop removes
+// it (see removeKnownSubagent).
+const knownSubagents = new Map(); // parentToolId → { lastActivity: number }
+let activeSubagentLayout = null; // loaded layout object, set by loadActiveSubagentLayout()
 
 // A second, always-on-top window for the tooltip — an OS window is a hard
 // rectangular canvas, so a tooltip drawn *inside* the pet window's own
@@ -275,6 +283,28 @@ function registerPetProtocol(cfg) {
   return packInfo;
 }
 
+// Loads the active sub-agent layout into `activeSubagentLayout`: the
+// user's custom layouts dir takes precedence over the bundled one, and an
+// invalid/missing layout falls back to the bundled "radial" layout (which
+// is trusted to always be present and valid). Call once at startup
+// (alongside reloadPack) and again inside applyConfigHotReload() so
+// switching subAgentLayout live takes effect.
+function loadActiveSubagentLayout() {
+  const { subAgentLayout } = cfgMgr.getAppConfig();
+  const customDir = getCustomSubagentLayoutsDir();
+  const bundledDir = getBundledSubagentLayoutsDir();
+  for (const dir of [customDir, bundledDir]) {
+    try {
+      const layout = loadLayoutFromDir(dir, subAgentLayout);
+      if (layout) { activeSubagentLayout = layout; return; }
+    } catch (err) {
+      console.warn(`[peon-pet] Ignoring invalid sub-agent layout at ${dir}/${subAgentLayout}.json: ${err.message}`);
+    }
+  }
+  console.warn(`[peon-pet] Sub-agent layout "${subAgentLayout}" not found; falling back to "radial".`);
+  activeSubagentLayout = loadLayoutFromDir(bundledDir, 'radial');
+}
+
 const tracker = createSessionTracker();
 const sessionCwds = new Map();  // session_id → cwd string
 const remoteSessionIds = new Set();
@@ -294,24 +324,44 @@ async function readRemoteState(baseUrl) {
   }
 }
 
-// Sub-agent windows can each be a different size (their pet resizes per
-// active category same as the main window, just at half scale), so they're
-// stacked by summing actual current heights rather than a fixed per-slot
-// spacing — this keeps them touching with no gap or overlap regardless.
+// Positions every live sub-agent window per the active layout, relative to
+// the main window's current (live) bounds — called on every roster
+// reconciliation and whenever the main window moves or resizes. `ranked`
+// only ever has length ≤ effectiveSubagentCap() ≤
+// activeSubagentLayout.slots.length, and slot i is assumed to host rank i,
+// so positions[i] for i < ranked.length is always the correct, corresponding
+// slot — resolving the layout's full slot list every time (rather than just
+// ranked.length of it) is cheap at these slot counts and avoids ever having
+// to reason about whether truncating the array could orphan a slot whose
+// relativeTo chain depends on an index beyond the cut point.
 function repositionSubAgentWindows() {
-  const { height } = screen.getPrimaryDisplay().workAreaSize;
-  let stackY = height - SUB_AGENT_BASE_Y_OFFSET;
-  for (const [sessionId, subWin] of subAgentWindows) {
-    if (!subWin.isDestroyed()) {
-      const [, winH] = subWin.getSize();
-      stackY -= winH;
-      wm.updateState(sessionId, { x: 20, y: stackY });
+  const mainBounds = win.getBounds();
+  const sleepingVariant = resolvedPack.categories.sleeping[0];
+  const subSize = windowSizeForVariant(sleepingVariant, true);
+  const entries = [...knownSubagents.entries()].map(([key, v]) => ({ key, lastActivity: v.lastActivity }));
+  const ranked = rankSubagents(entries, effectiveSubagentCap()).filter((key) => subAgentWindows.has(key));
+  const positions = resolveSlotPositions(activeSubagentLayout, { mainBounds, subSize });
+  ranked.forEach((sessionId, i) => {
+    const subWin = subAgentWindows.get(sessionId);
+    if (subWin && !subWin.isDestroyed()) {
+      wm.updateState(sessionId, { x: Math.round(positions[i].topLeftX), y: Math.round(positions[i].topLeftY) });
     }
-  }
+  });
+  applySubagentZOrder(ranked, positions);
+}
+
+// Stacks every live window (main + ranked sub-agents) by the layout's
+// resolved z, lowest first, then raises each one above the previous so the
+// final on-screen order matches the layout's intended stacking regardless
+// of creation order.
+function applySubagentZOrder(rankedKeys, positions) {
+  const entries = [{ win, z: 0 }, ...rankedKeys.map((key, i) => ({ win: subAgentWindows.get(key), z: positions[i].z }))]
+    .filter(e => e.win && !e.win.isDestroyed());
+  entries.sort((a, b) => a.z - b.z);
+  for (let i = 1; i < entries.length; i++) entries[i].win.moveAbove(entries[i - 1].win.getMediaSourceId());
 }
 
 function createSubAgentWindow(sessionId) {
-  if (subAgentWindows.size >= MAX_SUB_AGENT_WINDOWS) return;
   if (subAgentWindows.has(sessionId)) return;
 
   const sleepingVariant = resolvedPack.categories.sleeping[0];
@@ -357,13 +407,11 @@ function createSubAgentWindow(sessionId) {
   // Don't quit app when sub-agent window closes
   subWin.on('closed', () => {
     subAgentWindows.delete(sessionId);
-    subAgentCreatedAt.delete(sessionId);
     wm.unregister(sessionId);
     repositionSubAgentWindows();
   });
 
   subAgentWindows.set(sessionId, subWin);
-  subAgentCreatedAt.set(sessionId, Date.now());
   wm.register(sessionId, subWin, createSubAgentWindowState('main', 'subagent-pet', 20, 0, subW, subH));
   if (!petVisible) wm.updateState(sessionId, { visible: false });
   repositionSubAgentWindows();
@@ -375,8 +423,52 @@ function destroySubAgentWindow(sessionId) {
     subWin.destroy();
   }
   subAgentWindows.delete(sessionId);
-  subAgentCreatedAt.delete(sessionId);
   wm.unregister(sessionId);
+  repositionSubAgentWindows();
+}
+
+// --- Sub-agent roster (Task 8) ---
+// Effective cap on live sub-agent windows: the active layout's slot count,
+// further clamped by the user's configured subAgentLimit (null = unlimited,
+// 0 = no sub-agent windows at all).
+function effectiveSubagentCap() {
+  const { subAgentLimit } = cfgMgr.getAppConfig();
+  const layoutSlots = activeSubagentLayout.slots.length;
+  return subAgentLimit === null ? layoutSlots : Math.min(layoutSlots, subAgentLimit);
+}
+
+// Records activity for a sub-agent and reconciles the roster against the
+// current cap. Short-circuits entirely when the cap is 0 — not just to
+// avoid creating a window, but to avoid ever adding this parentToolId to
+// knownSubagents (and therefore avoid reconcileSubagentRoster's work)
+// while sub-agent windows are fully disabled.
+function touchSubagentActivity(parentToolId) {
+  if (effectiveSubagentCap() === 0) return;
+  knownSubagents.set(parentToolId, { lastActivity: Date.now() });
+  reconcileSubagentRoster();
+}
+
+// Removes a sub-agent from the roster entirely — the only path that should
+// ever delete a knownSubagents entry (a demoted-but-still-tracked sub-agent
+// must keep its activity history; see reconcileSubagentRoster below).
+function removeKnownSubagent(parentToolId) {
+  knownSubagents.delete(parentToolId);
+  destroySubAgentWindow(parentToolId);
+  reconcileSubagentRoster();
+}
+
+// Re-ranks the known roster against the current cap and brings the set of
+// live windows in line with it. A sub-agent ranked out of the top
+// maxSlots only loses its window (toDestroy → destroySubAgentWindow) — it
+// stays in knownSubagents so its activity history survives, and it can
+// regain a window later without looking like a brand-new sub-agent.
+function reconcileSubagentRoster() {
+  const maxSlots = effectiveSubagentCap();
+  const entries = [...knownSubagents.entries()].map(([key, v]) => ({ key, lastActivity: v.lastActivity }));
+  const ranked = rankSubagents(entries, maxSlots);
+  const { toCreate, toDestroy } = reconcileSubagentWindows([...subAgentWindows.keys()], ranked);
+  for (const key of toDestroy) destroySubAgentWindow(key);
+  for (const key of toCreate) createSubAgentWindow(key);
   repositionSubAgentWindows();
 }
 
@@ -493,8 +585,8 @@ function startPolling() {
 
   pollingWatcher.on('session-event', handleSessionEvent);
   pollingWatcher.on('subagent-event', ({ parentToolId, event }) => {
-    if (event === 'SubagentStart') createSubAgentWindow(parentToolId);
-    if (event === 'SubagentStop')  destroySubAgentWindow(parentToolId);
+    if (event === 'SubagentStart' || event === 'SubagentActivity') touchSubagentActivity(parentToolId);
+    if (event === 'SubagentStop') removeKnownSubagent(parentToolId);
   });
 
   pollingWatcher.start();
@@ -512,7 +604,6 @@ function startPolling() {
       const sw = subAgentWindows.get(key);
       if (sw && !sw.isDestroyed()) sw.destroy();
       subAgentWindows.delete(key);
-      subAgentCreatedAt.delete(key);
     }
 
     tracker.prune(now - SESSION_PRUNE_MS);
@@ -649,6 +740,14 @@ async function applyConfigHotReload() {
       setupDockIcon();
     }
   }
+
+  // Re-resolve the active sub-agent layout (subAgentLayout may have
+  // changed) and re-reconcile the roster against the (possibly changed)
+  // subAgentLimit/layout slot count, so a live `subagent-layout`/
+  // `subagent-limit` change takes effect immediately rather than waiting
+  // for the next SubagentActivity/SubagentStart/SubagentStop event.
+  loadActiveSubagentLayout();
+  reconcileSubagentRoster();
 
   const ipcConfig = {
     subAgent: false,
@@ -803,6 +902,13 @@ function createWindow() {
 
   wm.register('main', win, createMainWindowState(x, y, petW, petH));
 
+  // Sub-agent positions are resolved relative to the main window's live
+  // bounds (see repositionSubAgentWindows), so both a drag (move) and a
+  // scale change (resize) must re-run it — a resize-only change (no move)
+  // would otherwise leave sub-agents anchored to the old main size/position.
+  win.on('move', repositionSubAgentWindows);
+  win.on('resize', repositionSubAgentWindows);
+
   if (IS_DEV) {
     win.webContents.openDevTools({ mode: 'detach' });
   }
@@ -845,18 +951,23 @@ function createWindow() {
     });
     startPolling();
 
-    // Dev-only: spawn dummy sub-agents for visual testing
+    // Dev-only: spawn dummy sub-agents for visual testing. Routed through
+    // touchSubagentActivity/removeKnownSubagent (not createSubAgentWindow/
+    // destroySubAgentWindow directly) so the dummies actually join
+    // knownSubagents and get ranked/positioned by the real roster +
+    // layout-engine path this file wires up — the same path real
+    // SubagentStart/SubagentActivity/SubagentStop events use.
     if (!spawnTestDone && process.argv.includes('--spawn-test')) {
       spawnTestDone = true;
       const dummyIds = ['dummy-1', 'dummy-2', 'dummy-3'];
       for (const id of dummyIds) {
         dummySessionIds.add(id);
-        createSubAgentWindow(id);
+        touchSubagentActivity(id);
       }
       setTimeout(() => {
         for (const id of dummyIds) {
           dummySessionIds.delete(id);
-          destroySubAgentWindow(id);
+          removeKnownSubagent(id);
         }
       }, 3000);
     }
@@ -925,6 +1036,7 @@ if (!gotLock) {
       return;
     }
     app.setName(packInfo.displayName);
+    loadActiveSubagentLayout();
     createWindow();
     if (process.platform === 'darwin') {
       app.dock.setMenu(buildDockMenu());
