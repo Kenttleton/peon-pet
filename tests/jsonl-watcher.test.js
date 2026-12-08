@@ -268,7 +268,7 @@ describe('line parsing — Stop', () => {
     expect(events.some(e => e.event === 'Stop' && e.sessionId === SESSION_ID)).toBe(true);
   });
 
-  test('Stop clears active foreground subagents', () => {
+  test('turn_duration does NOT stop active foreground subagents', () => {
     jest.spyOn(Date, 'now').mockReturnValue(NOW);
     setupFs({ lines: [
       { type: 'progress', parentToolUseID: 'ptool-1', data: { type: 'agent_progress' } },
@@ -278,7 +278,21 @@ describe('line parsing — Stop', () => {
     const subEvents = collect(w, 'subagent-event');
     w.start();
     w.stop();
-    expect(subEvents.some(e => e.event === 'SubagentStop' && e.parentToolId === 'ptool-1')).toBe(true);
+    expect(subEvents.some(e => e.event === 'SubagentStop')).toBe(false);
+  });
+
+  test('a tool_result matching an active parentToolId emits SubagentStop for that one only', () => {
+    jest.spyOn(Date, 'now').mockReturnValue(NOW);
+    setupFs({ lines: [
+      { type: 'progress', parentToolUseID: 'ptool-a', data: { type: 'agent_progress' } },
+      { type: 'progress', parentToolUseID: 'ptool-b', data: { type: 'agent_progress' } },
+      { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'ptool-a' }] } },
+    ] });
+    const w = new JsonlWatcher();
+    const subEvents = collect(w, 'subagent-event');
+    w.start();
+    w.stop();
+    expect(subEvents.filter(e => e.event === 'SubagentStop').map(e => e.parentToolId)).toEqual(['ptool-a']);
   });
 });
 
@@ -422,20 +436,17 @@ describe('subagent detection — foreground (agent_progress)', () => {
     expect(events.filter(e => e.event === 'SubagentStart')).toHaveLength(1);
   });
 
-  test('SubagentStop is emitted for each active subagent on turn_duration', () => {
+  test('a second agent_progress line for an already-started subagent emits SubagentActivity', () => {
     jest.spyOn(Date, 'now').mockReturnValue(NOW);
     setupFs({ lines: [
-      { type: 'progress', parentToolUseID: 'ptool-a', data: { type: 'agent_progress' } },
-      { type: 'progress', parentToolUseID: 'ptool-b', data: { type: 'agent_progress' } },
-      { type: 'system', subtype: 'turn_duration' },
+      { type: 'progress', parentToolUseID: 'ptool-1', data: { type: 'agent_progress' } },
+      { type: 'progress', parentToolUseID: 'ptool-1', data: { type: 'agent_progress' } },
     ] });
     const w = new JsonlWatcher();
-    const events = collect(w, 'subagent-event');
+    const subEvents = collect(w, 'subagent-event');
     w.start();
     w.stop();
-    const stops = events.filter(e => e.event === 'SubagentStop').map(e => e.parentToolId);
-    expect(stops).toContain('ptool-a');
-    expect(stops).toContain('ptool-b');
+    expect(subEvents.some(e => e.event === 'SubagentActivity' && e.parentToolId === 'ptool-1')).toBe(true);
   });
 });
 
@@ -473,6 +484,45 @@ describe('subagent detection — background (subagents/ dir)', () => {
     jest.advanceTimersByTime(5_000);
     expect(events.some(e => e.event === 'SubagentStop')).toBe(true);
     // watcher.stop() not needed — teardown already happened inside timer callback
+  });
+
+  test('a new line appended to a background subagent file emits SubagentActivity', () => {
+    jest.useFakeTimers();
+    jest.setSystemTime(NOW);
+
+    // Custom mocks (rather than setupFs) so the subagent file's content can
+    // grow in a second stage, independent of the main session file's reads.
+    const line = Buffer.from(JSON.stringify({ cwd: '/a' }) + '\n', 'utf8');
+    let appended = false;
+
+    jest.spyOn(fs, 'existsSync').mockImplementation(p => p === PROJECTS_DIR);
+    jest.spyOn(fs, 'readdirSync').mockImplementation((dir) => {
+      if (dir === PROJECTS_DIR) return [fakeDir('proj')];
+      if (dir === PROJECT_DIR) return [fakeDir(SESSION_ID)];
+      if (dir === path.join(PROJECT_DIR, SESSION_ID, 'subagents')) return ['agent-active.jsonl'];
+      return [];
+    });
+    jest.spyOn(fs, 'statSync').mockReturnValue({ mtimeMs: FRESH_MTIME });
+    jest.spyOn(fs, 'watch').mockReturnValue({ close: jest.fn() });
+    jest.spyOn(fs, 'openSync').mockReturnValue(3);
+    jest.spyOn(fs, 'fstatSync').mockImplementation(() => ({ size: appended ? line.length : 0 }));
+    jest.spyOn(fs, 'readSync').mockImplementation((_fd, dst, dstOff, len, srcOff) => {
+      line.copy(dst, dstOff, srcOff, srcOff + len);
+      return len;
+    });
+    jest.spyOn(fs, 'closeSync').mockReturnValue();
+
+    const w = new JsonlWatcher();
+    const events = collect(w, 'subagent-event');
+    w.start(); // file discovered, no content yet
+
+    expect(events.some(e => e.event === 'SubagentActivity')).toBe(false);
+
+    appended = true;
+    jest.advanceTimersByTime(500); // next poll picks up the newly appended line
+    w.stop();
+
+    expect(events.some(e => e.event === 'SubagentActivity' && e.parentToolId === 'bg_active')).toBe(true);
   });
 
   test('non-matching files in subagents/ are ignored', () => {
