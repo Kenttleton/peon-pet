@@ -192,10 +192,14 @@ function activeBorderMargin() {
 
 function windowSizeForVariant(variant, isSubAgentWindow) {
   const margin = activeBorderMargin();
+  // A sub-agent window's size is driven by its own, independently
+  // configured subAgentWindowScale — never by the main window's `scale` —
+  // per the design's "never multiplied by main_window_scale" constraint.
+  const effectiveScale = isSubAgentWindow ? cfgMgr.getAppConfig().subAgentWindowScale : scale;
   const { width, height } = computeWindowSize(variant, {
     marginX: margin.x,
     marginY: margin.y,
-    scale,
+    scale: effectiveScale,
     subAgent: isSubAgentWindow,
   });
   return { width: Math.round(width), height: Math.round(height) };
@@ -396,7 +400,11 @@ function createSubAgentWindow(sessionId) {
   subWin.webContents.once('did-finish-load', () => {
     subWin.webContents.send('peon-config', {
       subAgent: true,
-      scale,
+      // The renderer sizes its sprite from this `scale` field via
+      // window.peonBridge.computeWindowSize — it must be the sub-agent's
+      // own subAgentWindowScale, matching windowSizeForVariant's OS-window
+      // sizing above, not the main window's shared `scale`.
+      scale: cfgMgr.getAppConfig().subAgentWindowScale,
       animations: toIpcAnimations(resolvedPack.categories),
       assets: toIpcAssets(resolvedPack.assets, borderEnabled),
       dotColors: resolvedPack.dotColors,
@@ -599,12 +607,14 @@ function startPolling() {
   // Also runs the TTL sweep for sub-agent windows whose SubagentStop never fired.
   heartbeatInterval = setInterval(() => {
     const now = Date.now();
+    // Route through removeKnownSubagent (not a manual destroy +
+    // subAgentWindows.delete) so a TTL-expired sub-agent also loses its
+    // knownSubagents roster entry — otherwise it stays a ranking
+    // candidate forever and a later, unrelated reconcileSubagentRoster
+    // call (another sub-agent's activity, or a config hot-reload) could
+    // resurrect a window for a session that has actually ended.
     const removed = wm.gcGroup('subagent-pet', { idleCutoff: now - SUB_AGENT_TTL_MS });
-    for (const key of removed) {
-      const sw = subAgentWindows.get(key);
-      if (sw && !sw.isDestroyed()) sw.destroy();
-      subAgentWindows.delete(key);
-    }
+    for (const key of removed) removeKnownSubagent(key);
 
     tracker.prune(now - SESSION_PRUNE_MS);
     for (const id of sessionCwds.keys()) {
@@ -765,6 +775,12 @@ async function applyConfigHotReload() {
       subWin.webContents.send('peon-config', {
         ...ipcConfig,
         subAgent: true,
+        // Same reasoning as the initial spawn's peon-config send: a
+        // sub-agent's sprite/window size must track its own
+        // subAgentWindowScale, never the main window's shared `scale`.
+        // `cfg` here is cfgMgr.getRaw() (unnormalized), so default it the
+        // same way ConfigManager#getAppConfig does.
+        scale: cfg.subAgentWindowScale ?? 0.5,
       });
     }
   }

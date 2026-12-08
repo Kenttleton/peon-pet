@@ -20,15 +20,26 @@ describe('computeWindowSize', () => {
     expect(width).toBeCloseTo(100);
   });
 
-  test('subAgent halves the size, independent of scale', () => {
+  // A sub-agent window's size must never be a fixed fraction of the main
+  // window's scale — it's driven entirely by whichever `scale` value the
+  // caller passes (main.js passes the independently-configured
+  // subAgentWindowScale for sub-agent windows, the shared `scale` for the
+  // main window). `subAgent` is accepted for call-site convenience but no
+  // longer affects the computed size at all.
+  test('subAgent flag alone (no scale) leaves size unchanged — it is a no-op on sizing', () => {
     const { width, height } = computeWindowSize({ displayWidth: 200, displayHeight: 200 }, { subAgent: true });
-    expect(width).toBeCloseTo(100);
-    expect(height).toBeCloseTo(100);
+    expect(width).toBeCloseTo(200);
+    expect(height).toBeCloseTo(200);
   });
 
-  test('subAgent and scale compose multiplicatively', () => {
+  test('subAgent flag does not compose with scale — only scale determines the multiplier', () => {
     const { width } = computeWindowSize({ displayWidth: 200, displayHeight: 200 }, { subAgent: true, scale: 2 });
-    expect(width).toBeCloseTo(200); // 200 * 0.5 * 2
+    expect(width).toBeCloseTo(400); // 200 * 2, not 200 * 0.5 * 2
+  });
+
+  test('passing a sub-agent-scale value directly (e.g. subAgentWindowScale) sizes it, same as any other scale', () => {
+    const { width } = computeWindowSize({ displayWidth: 200, displayHeight: 200 }, { subAgent: true, scale: 0.5 });
+    expect(width).toBeCloseTo(100); // 200 * 0.5 — identical to passing scale: 0.5 without subAgent
   });
 
   test('marginX/marginY grow each axis independently, without shrinking the sprite', () => {
@@ -43,13 +54,13 @@ describe('computeWindowSize', () => {
     expect(height).toBeCloseTo(200);
   });
 
-  test('margins scale along with scale and subAgent, not just the sprite', () => {
+  test('margins scale along with scale, not just the sprite — subAgent flag has no bearing', () => {
     const { width, height } = computeWindowSize(
       { displayWidth: 160, displayHeight: 160 },
       { marginX: 20, marginY: 20, scale: 2, subAgent: true }
     );
-    // (160 + 2*20) * 0.5 * 2 = 200
-    expect(width).toBeCloseTo(200);
-    expect(height).toBeCloseTo(200);
+    // (160 + 2*20) * 2 = 400 — subAgent no longer contributes a 0.5x factor
+    expect(width).toBeCloseTo(400);
+    expect(height).toBeCloseTo(400);
   });
 });
