@@ -338,10 +338,27 @@ async function readRemoteState(baseUrl) {
 // ranked.length of it) is cheap at these slot counts and avoids ever having
 // to reason about whether truncating the array could orphan a slot whose
 // relativeTo chain depends on an index beyond the cut point.
+// The sub-agent renderer only ever forwards a 'waking' peon-event (see
+// renderer/app.mjs's shouldForwardEvent) and plays it once, permanently,
+// right after creation — it never transitions back to 'sleeping' or to
+// anything else. So a sub-agent window's real, steady-state on-screen size
+// is `waking`'s displayWidth/displayHeight, not `sleeping`'s (CEAP's
+// category-fallback rule means a pack missing `waking` entirely just stays
+// on `sleeping` forever — handled below by falling back to it). Using
+// `sleeping` to compute `subSize` here (as prior code did) sized/positioned
+// the window for a size it immediately resizes itself away from via
+// resize-pet (which keeps the window's top-left corner fixed, not its
+// center), visibly off-centering any pack whose waking/sleeping variants
+// differ in size.
+function subAgentDisplayVariant() {
+  const waking = resolvedPack.categories.waking;
+  return (waking && waking[0]) || resolvedPack.categories.sleeping[0];
+}
+
 function repositionSubAgentWindows() {
+  if (!win || win.isDestroyed()) return;
   const mainBounds = win.getBounds();
-  const sleepingVariant = resolvedPack.categories.sleeping[0];
-  const subSize = windowSizeForVariant(sleepingVariant, true);
+  const subSize = windowSizeForVariant(subAgentDisplayVariant(), true);
   const entries = [...knownSubagents.entries()].map(([key, v]) => ({ key, lastActivity: v.lastActivity }));
   const ranked = rankSubagents(entries, effectiveSubagentCap()).filter((key) => subAgentWindows.has(key));
   const positions = resolveSlotPositions(activeSubagentLayout, { mainBounds, subSize });
@@ -358,9 +375,20 @@ function repositionSubAgentWindows() {
 // resolved z, lowest first, then raises each one above the previous so the
 // final on-screen order matches the layout's intended stacking regardless
 // of creation order.
+//
+// Two guards against windows that shouldn't be touched:
+// - `!win.isDestroyed()` (main may already be gone during app-quit teardown
+//   — a sub-agent window's own 'closed' handler calls repositionSubAgentWindows
+//   again after main's 'closed' handler has already destroyed everything).
+// - Only windows wm currently tracks as visible (`wm.getState(key)?.visible`)
+//   — on macOS, moveAbove shares its underlying window-ordering call with
+//   bringing a window to front, so calling it on a window the dock's "Hide
+//   Pet" action hid would silently reshow it even though wm still records
+//   it as hidden.
 function applySubagentZOrder(rankedKeys, positions) {
-  const entries = [{ win, z: 0 }, ...rankedKeys.map((key, i) => ({ win: subAgentWindows.get(key), z: positions[i].z }))]
-    .filter(e => e.win && !e.win.isDestroyed());
+  if (!win || win.isDestroyed()) return;
+  const entries = [{ key: 'main', win, z: 0 }, ...rankedKeys.map((key, i) => ({ key, win: subAgentWindows.get(key), z: positions[i].z }))]
+    .filter(e => e.win && !e.win.isDestroyed() && wm.getState(e.key)?.visible);
   entries.sort((a, b) => a.z - b.z);
   for (let i = 1; i < entries.length; i++) entries[i].win.moveAbove(entries[i - 1].win.getMediaSourceId());
 }
@@ -368,8 +396,7 @@ function applySubagentZOrder(rankedKeys, positions) {
 function createSubAgentWindow(sessionId) {
   if (subAgentWindows.has(sessionId)) return;
 
-  const sleepingVariant = resolvedPack.categories.sleeping[0];
-  const { width: subW, height: subH } = windowSizeForVariant(sleepingVariant, true);
+  const { width: subW, height: subH } = windowSizeForVariant(subAgentDisplayVariant(), true);
 
   const subWin = new BrowserWindow({
     width: subW,
@@ -607,14 +634,30 @@ function startPolling() {
   // Also runs the TTL sweep for sub-agent windows whose SubagentStop never fired.
   heartbeatInterval = setInterval(() => {
     const now = Date.now();
+    // Sweep knownSubagents directly by each entry's OWN lastActivity (the
+    // timestamp touchSubagentActivity records on every SubagentStart/
+    // SubagentActivity) — not wm's per-window state.lastActivity, which is
+    // set once at window-creation time and never updated again, so it
+    // would both (a) falsely sweep an actively-working sub-agent whose
+    // window has simply been open for 10+ minutes, and (b) never see a
+    // demoted sub-agent at all, since a demoted entry has no window for wm
+    // to track. knownSubagents is the only roster that covers both a
+    // windowed and a window-less (demoted) sub-agent, so it's the only
+    // correct TTL source; wm.gcGroup('subagent-pet', ...) is removed as
+    // redundant now that this covers everything it did (verified
+    // 'subagent-pet' is the only group ever passed to gcGroup in this
+    // codebase).
     // Route through removeKnownSubagent (not a manual destroy +
     // subAgentWindows.delete) so a TTL-expired sub-agent also loses its
     // knownSubagents roster entry — otherwise it stays a ranking
     // candidate forever and a later, unrelated reconcileSubagentRoster
     // call (another sub-agent's activity, or a config hot-reload) could
     // resurrect a window for a session that has actually ended.
-    const removed = wm.gcGroup('subagent-pet', { idleCutoff: now - SUB_AGENT_TTL_MS });
-    for (const key of removed) removeKnownSubagent(key);
+    const staleSubagentKeys = [];
+    for (const [key, entry] of knownSubagents) {
+      if (now - entry.lastActivity > SUB_AGENT_TTL_MS) staleSubagentKeys.push(key);
+    }
+    for (const key of staleSubagentKeys) removeKnownSubagent(key);
 
     tracker.prune(now - SESSION_PRUNE_MS);
     for (const id of sessionCwds.keys()) {
@@ -778,9 +821,10 @@ async function applyConfigHotReload() {
         // Same reasoning as the initial spawn's peon-config send: a
         // sub-agent's sprite/window size must track its own
         // subAgentWindowScale, never the main window's shared `scale`.
-        // `cfg` here is cfgMgr.getRaw() (unnormalized), so default it the
-        // same way ConfigManager#getAppConfig does.
-        scale: cfg.subAgentWindowScale ?? 0.5,
+        // Call cfgMgr.getAppConfig() (not a hand-duplicated `?? 0.5`
+        // against `cfg`, which is unnormalized cfgMgr.getRaw()) so this
+        // stays in sync with ConfigManager's own default automatically.
+        scale: cfgMgr.getAppConfig().subAgentWindowScale,
       });
     }
   }

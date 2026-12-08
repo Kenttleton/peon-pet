@@ -63,6 +63,38 @@ describe('validateLayout', () => {
     ] };
     expect(validateLayout(layout)).toEqual([]);
   });
+
+  test('angleDeg out of range (> 360) is invalid', () => {
+    const layout = valid();
+    layout.slots[0].offset.angleDeg = 400;
+    const errors = validateLayout(layout);
+    expect(errors.length).toBeGreaterThan(0);
+    expect(errors.some((e) => e.includes('angleDeg'))).toBe(true);
+  });
+
+  test('angleDeg of NaN is invalid', () => {
+    const layout = valid();
+    layout.slots[0].offset.angleDeg = NaN;
+    const errors = validateLayout(layout);
+    expect(errors.length).toBeGreaterThan(0);
+    expect(errors.some((e) => e.includes('angleDeg'))).toBe(true);
+  });
+
+  test('zIndex of 1.5 (non-integer) is invalid', () => {
+    const layout = valid();
+    layout.slots[0].offset.zIndex = 1.5;
+    const errors = validateLayout(layout);
+    expect(errors.length).toBeGreaterThan(0);
+    expect(errors.some((e) => e.includes('zIndex'))).toBe(true);
+  });
+
+  test('zIndex of a non-numeric string is invalid', () => {
+    const layout = valid();
+    layout.slots[0].offset.zIndex = 'x';
+    const errors = validateLayout(layout);
+    expect(errors.length).toBeGreaterThan(0);
+    expect(errors.some((e) => e.includes('zIndex'))).toBe(true);
+  });
 });
 
 describe('loadLayoutFromDir', () => {

@@ -24,6 +24,15 @@ test('rankSubagents preserves input order on exact ties', () => {
   expect(rankSubagents(entries, 2)).toEqual(['first', 'second']);
 });
 
+test('rankSubagents preserves relative order for a tie among 2 of 3 entries', () => {
+  const entries = [
+    { key: 'a', lastActivity: 500 },
+    { key: 'b', lastActivity: 500 },
+    { key: 'c', lastActivity: 900 },
+  ];
+  expect(rankSubagents(entries, 3)).toEqual(['c', 'a', 'b']);
+});
+
 test('reconcileSubagentWindows: both empty', () => {
   expect(reconcileSubagentWindows([], [])).toEqual({ toCreate: [], toDestroy: [] });
 });
