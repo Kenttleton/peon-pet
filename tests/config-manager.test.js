@@ -92,19 +92,48 @@ describe('getAppConfig', () => {
     expect(app.border).toBe(false);
     expect(app.cornerRadius).toBe(0);
     expect(app.remoteUrl).toBe('http://127.0.0.1:19998');
-    expect(app.subAgentMargin).toBe(12);
     expect(app.scale).toBeUndefined();
   });
 
   test('returns persisted values over defaults', () => {
-    fs.writeFileSync(TEST_CFG_PATH, JSON.stringify({ pet: 'capybara', scale: 2, border: true, cornerRadius: 8, remoteUrl: 'http://example.com', subAgentMargin: 20 }));
+    fs.writeFileSync(TEST_CFG_PATH, JSON.stringify({ pet: 'capybara', scale: 2, border: true, cornerRadius: 8, remoteUrl: 'http://example.com' }));
     const app = new ConfigManager().getAppConfig();
     expect(app.pet).toBe('capybara');
     expect(app.scale).toBe(2);
     expect(app.border).toBe(true);
     expect(app.cornerRadius).toBe(8);
     expect(app.remoteUrl).toBe('http://example.com');
-    expect(app.subAgentMargin).toBe(20);
+  });
+
+  test('getAppConfig defaults subAgentLayout to radial', () => {
+    expect(new ConfigManager().getAppConfig().subAgentLayout).toBe('radial');
+  });
+
+  test('getAppConfig persists a custom subAgentLayout name', () => {
+    fs.writeFileSync(TEST_CFG_PATH, JSON.stringify({ subAgentLayout: 'linear-top' }));
+    expect(new ConfigManager().getAppConfig().subAgentLayout).toBe('linear-top');
+  });
+
+  test('getAppConfig defaults subAgentWindowScale to 0.5', () => {
+    expect(new ConfigManager().getAppConfig().subAgentWindowScale).toBe(0.5);
+  });
+
+  test('getAppConfig defaults subAgentLimit to null', () => {
+    expect(new ConfigManager().getAppConfig().subAgentLimit).toBeNull();
+  });
+
+  test('getAppConfig persists a set subAgentLimit', () => {
+    fs.writeFileSync(TEST_CFG_PATH, JSON.stringify({ subAgentLimit: 2 }));
+    expect(new ConfigManager().getAppConfig().subAgentLimit).toBe(2);
+  });
+
+  test('getAppConfig persists subAgentLimit of 0 (not treated as unset)', () => {
+    fs.writeFileSync(TEST_CFG_PATH, JSON.stringify({ subAgentLimit: 0 }));
+    expect(new ConfigManager().getAppConfig().subAgentLimit).toBe(0);
+  });
+
+  test('getAppConfig no longer returns subAgentMargin', () => {
+    expect(new ConfigManager().getAppConfig().subAgentMargin).toBeUndefined();
   });
 });
 
