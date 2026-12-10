@@ -315,6 +315,7 @@ const tracker = createSessionTracker();
 const sessionCwds = new Map();  // session_id → cwd string
 const remoteSessionIds = new Set();
 const remoteLastEvents = new Map();  // session_id → last event string
+const remoteLastTimestamps = new Map();  // session_id → last accepted incoming timestamp (ms)
 
 async function readRemoteState(baseUrl) {
   try {
@@ -572,14 +573,14 @@ function syncRemoteSessionsToTracker(state) {
   if (!state || !state.sessions) return;
   const now = Date.now();
   const incoming = state.sessions;
-  const existingById = new Map(tracker.entries()); // id -> {lastActivity, phase, phaseEnteredAt}
 
   for (const [sid, entry] of Object.entries(incoming)) {
     if (!isValidSessionId(sid)) continue;
     const incomingMs = entry.timestamp * 1000; // relay uses Unix seconds
-    const existing = existingById.get(sid);
-    if (!existing || incomingMs > existing.lastActivity) {
+    const lastAccepted = remoteLastTimestamps.get(sid);
+    if (lastAccepted === undefined || incomingMs > lastAccepted) {
       tracker.update(sid, incomingMs);
+      remoteLastTimestamps.set(sid, incomingMs);
     }
     if (entry.cwd) sessionCwds.set(sid, entry.cwd);
     remoteSessionIds.add(sid);
@@ -596,6 +597,7 @@ function syncRemoteSessionsToTracker(state) {
       sessionCwds.delete(sid);
       remoteSessionIds.delete(sid);
       remoteLastEvents.delete(sid);
+      remoteLastTimestamps.delete(sid);
     }
   }
 
@@ -625,6 +627,7 @@ function startPolling() {
   sessionCwds.clear();
   remoteSessionIds.clear();
   remoteLastEvents.clear();
+  remoteLastTimestamps.clear();
   sendSessionUpdate(Date.now());
 
   pollingWatcher = new JsonlWatcher();
@@ -637,11 +640,14 @@ function startPolling() {
 
   pollingWatcher.start();
 
-  // Heartbeat: advance each session's hot/warm/cold phase (one tick can cross
-  // several phase boundaries at once, e.g. after the app was asleep) and
-  // remove any session that has exceeded its cold budget — this is the
-  // only place phase advancement/pruning happens, so a cold dot clears on its
-  // own timer instead of waiting on the next unrelated session event to
+  // Heartbeat: advance each session's hot/warm/cold phase (a single tick
+  // advances a session at most one phase forward — see advanceEntry in
+  // lib/session-tracker.js; a session left unattended long enough to span
+  // several phase boundaries, e.g. after the app was asleep, catches up
+  // gradually, one phase per subsequent tick, not instantly) and remove any
+  // session that has exceeded its cold budget — this is the only place
+  // phase advancement/pruning happens, so a cold dot clears on its own
+  // timer instead of waiting on the next unrelated session event to
   // trigger a check.
   // Sessions with pending tools are kept hot so the pet stays awake during long tool runs.
   // Also runs the TTL sweep for sub-agent windows whose SubagentStop never fired.
