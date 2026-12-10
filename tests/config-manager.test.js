@@ -132,6 +132,21 @@ describe('getAppConfig', () => {
     expect(new ConfigManager().getAppConfig().subAgentLimit).toBe(0);
   });
 
+  test('getAppConfig defaults hotSeconds/warmSeconds/coldSeconds to 30/120/120', () => {
+    const app = new ConfigManager().getAppConfig();
+    expect(app.hotSeconds).toBe(30);
+    expect(app.warmSeconds).toBe(120);
+    expect(app.coldSeconds).toBe(120);
+  });
+
+  test('getAppConfig persists set hotSeconds/warmSeconds/coldSeconds', () => {
+    fs.writeFileSync(TEST_CFG_PATH, JSON.stringify({ hotSeconds: 5, warmSeconds: 10, coldSeconds: 15 }));
+    const app = new ConfigManager().getAppConfig();
+    expect(app.hotSeconds).toBe(5);
+    expect(app.warmSeconds).toBe(10);
+    expect(app.coldSeconds).toBe(15);
+  });
+
   test('getAppConfig no longer returns subAgentMargin', () => {
     expect(new ConfigManager().getAppConfig().subAgentMargin).toBeUndefined();
   });
