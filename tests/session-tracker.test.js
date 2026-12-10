@@ -91,10 +91,29 @@ describe('advanceEntry', () => {
     expect(pruned).toBe(true);
   });
 
-  test('multi-boundary catch-up: one call crosses hot, warm, and cold at once', () => {
+  test('a single call advances at most one phase, even when elapsed time spans several budgets', () => {
     const e = entryAt('hot', 1_000_000);
-    // 30s (hot) + 120s (warm) + 120s (cold) = 270s total
-    const pruned = advanceEntry(e, 1_000_000 + 270_000, CFG);
+    const pruned = advanceEntry(e, 1_000_000 + 270_000, CFG); // spans hot+warm+cold combined
+    expect(pruned).toBe(false);
+    expect(e.phase).toBe('warm'); // only one step forward, not all the way to pruned
+  });
+
+  test("full catch-up after a long gap takes one additional call per remaining phase, once each phase's own time elapses", () => {
+    const e = entryAt('hot', 1_000_000);
+    advanceEntry(e, 1_000_000 + 270_000, CFG); // -> warm, phaseEnteredAt resets to 1_270_000
+    expect(e.phase).toBe('warm');
+    // Calling again with the SAME `now` makes no further progress: phaseEnteredAt
+    // was just reset to that same `now`, so elapsed-in-phase is 0 — this is the
+    // direct consequence of "no carry": each step consumes the gap that produced it.
+    advanceEntry(e, 1_000_000 + 270_000, CFG);
+    expect(e.phase).toBe('warm');
+    // Only once warmSeconds has genuinely elapsed from the reset point does the
+    // next call advance it again — this is what a heartbeat tick arriving once
+    // that time has passed would see.
+    advanceEntry(e, 1_270_000 + 120_000, CFG); // -> cold, phaseEnteredAt resets to 1_390_000
+    expect(e.phase).toBe('cold');
+    // Likewise, cold needs its own full budget to elapse from ITS reset point.
+    const pruned = advanceEntry(e, 1_390_000 + 120_000, CFG);
     expect(pruned).toBe(true);
   });
 
@@ -129,6 +148,33 @@ describe('advanceEntry', () => {
     advanceEntry(e, 1_000_000 + 121_000, garbageCfg);
     expect(e.phase).toBe('cold'); // 121s > fallback 120s default
   });
+
+  test('hand-edited warmSeconds: 0 falls back to the 120s default', () => {
+    const e = entryAt('warm', 1_000_000);
+    const garbageCfg = { ...CFG, warmSeconds: 0 };
+    advanceEntry(e, 1_000_000 + 119_000, garbageCfg);
+    expect(e.phase).toBe('warm'); // 119s < fallback 120s default
+    advanceEntry(e, 1_000_000 + 121_000, garbageCfg);
+    expect(e.phase).toBe('cold'); // 121s > fallback 120s default
+  });
+
+  test('hand-edited negative warmSeconds falls back to the 120s default', () => {
+    const e = entryAt('warm', 1_000_000);
+    const garbageCfg = { ...CFG, warmSeconds: -5 };
+    advanceEntry(e, 1_000_000 + 119_000, garbageCfg);
+    expect(e.phase).toBe('warm'); // 119s < fallback 120s default
+    advanceEntry(e, 1_000_000 + 121_000, garbageCfg);
+    expect(e.phase).toBe('cold'); // 121s > fallback 120s default
+  });
+
+  test('hand-edited fractional warmSeconds falls back to the 120s default', () => {
+    const e = entryAt('warm', 1_000_000);
+    const garbageCfg = { ...CFG, warmSeconds: 1.5 };
+    advanceEntry(e, 1_000_000 + 119_000, garbageCfg);
+    expect(e.phase).toBe('warm'); // 119s < fallback 120s default
+    advanceEntry(e, 1_000_000 + 121_000, garbageCfg);
+    expect(e.phase).toBe('cold'); // 121s > fallback 120s default
+  });
 });
 
 // ─── createSessionTracker ─────────────────────────────────────────────────────
@@ -157,10 +203,21 @@ describe('createSessionTracker', () => {
     expect(entry.phaseEnteredAt).toBe(400_000);
   });
 
-  test('tick() removes a session that has advanced past cold', () => {
+  test('tick() advances at most one phase per call, even across a large gap', () => {
     const tracker = createSessionTracker();
     tracker.update(ID, 1000);
     tracker.tick(1000 + 270_000, { hotSeconds: 30, warmSeconds: 120, coldSeconds: 120 });
+    const [, entry] = tracker.entries()[0];
+    expect(entry.phase).toBe('warm'); // one step forward, not removed
+  });
+
+  test('tick() removes a session once it has genuinely exceeded its cold budget', () => {
+    const tracker = createSessionTracker();
+    const cfg = { hotSeconds: 30, warmSeconds: 120, coldSeconds: 120 };
+    tracker.update(ID, 1000);
+    tracker.tick(1000 + 270_000, cfg); // -> warm (phaseEnteredAt resets to 271_000)
+    tracker.tick(1000 + 270_000 + 120_000, cfg); // -> cold (resets to 391_000)
+    tracker.tick(1000 + 270_000 + 120_000 + 120_000, cfg); // -> pruned
     expect(tracker.size()).toBe(0);
   });
 

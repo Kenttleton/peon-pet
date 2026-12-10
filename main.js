@@ -557,6 +557,7 @@ function handleSessionEvent({ sessionId, event, cwd, timestamp }) {
 
 function sendSessionUpdate(now) {
   if (!win || win.isDestroyed()) return;
+  tracker.tick(now, cfgMgr.getAppConfig());
   const sessions = rankSessionStates(tracker.entries(), 10);
   win.webContents.send('session-update', {
     sessions: sessions.map(s => ({
@@ -571,10 +572,15 @@ function syncRemoteSessionsToTracker(state) {
   if (!state || !state.sessions) return;
   const now = Date.now();
   const incoming = state.sessions;
+  const existingById = new Map(tracker.entries()); // id -> {lastActivity, phase, phaseEnteredAt}
 
   for (const [sid, entry] of Object.entries(incoming)) {
     if (!isValidSessionId(sid)) continue;
-    tracker.update(sid, entry.timestamp * 1000);  // relay uses Unix seconds
+    const incomingMs = entry.timestamp * 1000; // relay uses Unix seconds
+    const existing = existingById.get(sid);
+    if (!existing || incomingMs > existing.lastActivity) {
+      tracker.update(sid, incomingMs);
+    }
     if (entry.cwd) sessionCwds.set(sid, entry.cwd);
     remoteSessionIds.add(sid);
     const anim = EVENT_TO_ANIM[entry.event];
