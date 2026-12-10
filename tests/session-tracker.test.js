@@ -3,8 +3,8 @@
 const {
   isValidSessionId,
   createSessionTracker,
-  buildSessionStates,
-  resolveSessionTimingMs,
+  advanceEntry,
+  rankSessionStates,
   EVENT_TO_ANIM,
 } = require('../lib/session-tracker');
 
@@ -52,234 +52,203 @@ describe('isValidSessionId', () => {
   });
 });
 
+// ─── advanceEntry ─────────────────────────────────────────────────────────────
+
+describe('advanceEntry', () => {
+  const CFG = { hotSeconds: 30, warmSeconds: 120, coldSeconds: 120 };
+
+  function entryAt(phase, phaseEnteredAt, lastActivity = phaseEnteredAt) {
+    return { lastActivity, phase, phaseEnteredAt };
+  }
+
+  test('stays in hot before hotSeconds elapses', () => {
+    const e = entryAt('hot', 1_000_000);
+    const pruned = advanceEntry(e, 1_000_000 + 29_000, CFG);
+    expect(pruned).toBe(false);
+    expect(e.phase).toBe('hot');
+  });
+
+  test('advances hot -> warm exactly when hotSeconds elapses, resetting phaseEnteredAt', () => {
+    const e = entryAt('hot', 1_000_000);
+    const now = 1_000_000 + 30_000;
+    const pruned = advanceEntry(e, now, CFG);
+    expect(pruned).toBe(false);
+    expect(e.phase).toBe('warm');
+    expect(e.phaseEnteredAt).toBe(now);
+  });
+
+  test('advances warm -> cold when warmSeconds elapses', () => {
+    const e = entryAt('warm', 1_000_000);
+    const now = 1_000_000 + 120_000;
+    advanceEntry(e, now, CFG);
+    expect(e.phase).toBe('cold');
+    expect(e.phaseEnteredAt).toBe(now);
+  });
+
+  test('advances cold -> pruned when coldSeconds elapses', () => {
+    const e = entryAt('cold', 1_000_000);
+    const pruned = advanceEntry(e, 1_000_000 + 120_000, CFG);
+    expect(pruned).toBe(true);
+  });
+
+  test('multi-boundary catch-up: one call crosses hot, warm, and cold at once', () => {
+    const e = entryAt('hot', 1_000_000);
+    // 30s (hot) + 120s (warm) + 120s (cold) = 270s total
+    const pruned = advanceEntry(e, 1_000_000 + 270_000, CFG);
+    expect(pruned).toBe(true);
+  });
+
+  test('isolation: a cold entry is unaffected by a change to warmSeconds', () => {
+    const e = entryAt('cold', 1_000_000);
+    const cfgWithHugeWarm = { ...CFG, warmSeconds: 999_999 };
+    advanceEntry(e, 1_000_000 + 50_000, cfgWithHugeWarm); // nowhere near coldSeconds yet
+    expect(e.phase).toBe('cold'); // unaffected — never moved backward into warm
+  });
+
+  test('early transition: lowering warmSeconds while already past the new bound advances immediately', () => {
+    const e = entryAt('warm', 1_000_000);
+    const now = 1_000_000 + 50_000; // 50s into warm
+    const loweredCfg = { ...CFG, warmSeconds: 10 }; // new bound (10s) already exceeded
+    advanceEntry(e, now, loweredCfg);
+    expect(e.phase).toBe('cold');
+  });
+
+  test('extension: raising warmSeconds keeps an entry warm past the old bound', () => {
+    const e = entryAt('warm', 1_000_000);
+    const now = 1_000_000 + 150_000; // would have exceeded the old 120s warmSeconds
+    const raisedCfg = { ...CFG, warmSeconds: 300 };
+    advanceEntry(e, now, raisedCfg);
+    expect(e.phase).toBe('warm'); // stays, because the new bound (300s) isn't exceeded yet
+  });
+
+  test('hand-edited garbage warmSeconds falls back to the 120s default', () => {
+    const e = entryAt('warm', 1_000_000);
+    const garbageCfg = { ...CFG, warmSeconds: 'abc' };
+    advanceEntry(e, 1_000_000 + 119_000, garbageCfg);
+    expect(e.phase).toBe('warm'); // 119s < fallback 120s default
+    advanceEntry(e, 1_000_000 + 121_000, garbageCfg);
+    expect(e.phase).toBe('cold'); // 121s > fallback 120s default
+  });
+});
+
 // ─── createSessionTracker ─────────────────────────────────────────────────────
 
 describe('createSessionTracker', () => {
+  const ID = 'a1b2c3d4-e5f6-7890-abcd-ef1234567890';
+
   test('starts empty', () => {
+    expect(createSessionTracker().size()).toBe(0);
+  });
+
+  test('update() stores a full reset: hot phase, phaseEnteredAt at the given timestamp', () => {
     const tracker = createSessionTracker();
+    tracker.update(ID, 1000);
+    const [, entry] = tracker.entries()[0];
+    expect(entry).toEqual({ lastActivity: 1000, phase: 'hot', phaseEnteredAt: 1000 });
+  });
+
+  test('a later update() fully resets an existing session back to hot', () => {
+    const tracker = createSessionTracker();
+    tracker.update(ID, 1000);
+    tracker.tick(1000 + 300_000, { hotSeconds: 30, warmSeconds: 120, coldSeconds: 120 }); // -> cold
+    tracker.update(ID, 400_000); // fresh activity
+    const [, entry] = tracker.entries()[0];
+    expect(entry.phase).toBe('hot');
+    expect(entry.phaseEnteredAt).toBe(400_000);
+  });
+
+  test('tick() removes a session that has advanced past cold', () => {
+    const tracker = createSessionTracker();
+    tracker.update(ID, 1000);
+    tracker.tick(1000 + 270_000, { hotSeconds: 30, warmSeconds: 120, coldSeconds: 120 });
     expect(tracker.size()).toBe(0);
   });
 
-  test('tracks a new session', () => {
+  test('tick() keeps a session that has not yet exceeded its current phase', () => {
     const tracker = createSessionTracker();
-    tracker.update('a1b2c3d4-e5f6-7890-abcd-ef1234567890', 1000);
+    tracker.update(ID, 1000);
+    tracker.tick(1000 + 5_000, { hotSeconds: 30, warmSeconds: 120, coldSeconds: 120 });
     expect(tracker.size()).toBe(1);
   });
 
-  test('updates an existing session to the new timestamp', () => {
+  test('clear() removes every tracked session', () => {
     const tracker = createSessionTracker();
-    const id = 'a1b2c3d4-e5f6-7890-abcd-ef1234567890';
-    tracker.update(id, 1000);
-    tracker.update(id, 5000);
-    expect(tracker.size()).toBe(1);
-    // latest time should be 5000 — confirmed via buildSessionStates below
-    const states = buildSessionStates(tracker.entries(), 10000, 9000, 1);
-    expect(states[0].id).toBe(id);
-  });
-
-  test('prunes sessions older than cutoff', () => {
-    const tracker = createSessionTracker();
-    const old = 'a1b2c3d4-e5f6-7890-abcd-000000000001';
-    const fresh = 'a1b2c3d4-e5f6-7890-abcd-000000000002';
-    tracker.update(old,   100);
-    tracker.update(fresh, 9000);
-    tracker.prune(5000);  // cutoff = 5000 → old (100) removed, fresh (9000) kept
-    expect(tracker.size()).toBe(1);
-  });
-
-  test('keeps sessions newer than cutoff after prune', () => {
-    const tracker = createSessionTracker();
-    const id = 'a1b2c3d4-e5f6-7890-abcd-ef1234567890';
-    tracker.update(id, 9000);
-    tracker.prune(5000);
-    expect(tracker.size()).toBe(1);
+    tracker.update(ID, 1000);
+    tracker.update('a1b2c3d4-e5f6-7890-abcd-000000000002', 2000);
+    tracker.clear();
+    expect(tracker.size()).toBe(0);
   });
 
   test('entries() returns all tracked sessions', () => {
     const tracker = createSessionTracker();
-    const id1 = 'a1b2c3d4-e5f6-7890-abcd-000000000001';
-    const id2 = 'a1b2c3d4-e5f6-7890-abcd-000000000002';
-    tracker.update(id1, 1000);
-    tracker.update(id2, 2000);
-    const entries = tracker.entries();
-    expect(entries.length).toBe(2);
+    tracker.update(ID, 1000);
+    tracker.update('a1b2c3d4-e5f6-7890-abcd-000000000002', 2000);
+    expect(tracker.entries().length).toBe(2);
   });
 
   test('remove() deletes a tracked session', () => {
     const tracker = createSessionTracker();
-    const id = 'a1b2c3d4-e5f6-7890-abcd-ef1234567890';
-    tracker.update(id, 1000);
-    tracker.remove(id);
+    tracker.update(ID, 1000);
+    tracker.remove(ID);
     expect(tracker.size()).toBe(0);
   });
 
   test('remove() only removes the specified session', () => {
     const tracker = createSessionTracker();
-    const id1 = 'a1b2c3d4-e5f6-7890-abcd-000000000001';
     const id2 = 'a1b2c3d4-e5f6-7890-abcd-000000000002';
-    tracker.update(id1, 1000);
+    tracker.update(ID, 1000);
     tracker.update(id2, 2000);
-    tracker.remove(id1);
-    expect(tracker.size()).toBe(1);
+    tracker.remove(ID);
     expect(tracker.entries()[0][0]).toBe(id2);
   });
 
   test('remove() on unknown id is a no-op', () => {
     const tracker = createSessionTracker();
-    const id = 'a1b2c3d4-e5f6-7890-abcd-ef1234567890';
-    tracker.update(id, 1000);
+    tracker.update(ID, 1000);
     tracker.remove('a1b2c3d4-e5f6-7890-abcd-000000000099');
     expect(tracker.size()).toBe(1);
   });
-
-  test('remove() makes session disappear from buildSessionStates', () => {
-    const tracker = createSessionTracker();
-    const id = 'a1b2c3d4-e5f6-7890-abcd-ef1234567890';
-    tracker.update(id, 1000);
-    tracker.remove(id);
-    const states = buildSessionStates(tracker.entries(), 1000, 30000, 120000, 5);
-    expect(states.length).toBe(0);
-  });
 });
 
-// ─── buildSessionStates ───────────────────────────────────────────────────────
+// ─── rankSessionStates ────────────────────────────────────────────────────────
 
-describe('buildSessionStates', () => {
-  const HOT_MS  = 30_000;
-  const WARM_MS = 120_000;
-
-  function makeEntries(offsets) {
-    const now = 1_000_000;
-    return offsets.map((offset, i) => {
-      const id = `a1b2c3d4-e5f6-7890-abcd-${String(i).padStart(12, '0')}`;
-      return [id, now - offset];
-    });
+describe('rankSessionStates', () => {
+  function entry(id, lastActivity, phase) {
+    return [id, { lastActivity, phase, phaseEnteredAt: lastActivity }];
   }
 
-  test('session active 5 s ago is hot, not warm, not cold', () => {
-    const entries = makeEntries([5_000]);
-    const states  = buildSessionStates(entries, 1_000_000, HOT_MS, WARM_MS, 5);
-    expect(states[0].hot).toBe(true);
-    expect(states[0].warm).toBe(false);
-    expect(states[0].cold).toBe(false);
-  });
-
-  test('session active 60 s ago is not hot but is warm, not cold', () => {
-    const entries = makeEntries([60_000]);
-    const states  = buildSessionStates(entries, 1_000_000, HOT_MS, WARM_MS, 5);
-    expect(states[0].hot).toBe(false);
-    expect(states[0].warm).toBe(true);
-    expect(states[0].cold).toBe(false);
-  });
-
-  test('session active 5 min ago is cold (neither hot nor warm)', () => {
-    const entries = makeEntries([5 * 60_000]);
-    const states  = buildSessionStates(entries, 1_000_000, HOT_MS, WARM_MS, 5);
-    expect(states[0].hot).toBe(false);
-    expect(states[0].warm).toBe(false);
-    expect(states[0].cold).toBe(true);
+  test('maps phase to the hot/warm/cold booleans', () => {
+    const states = rankSessionStates([entry('a1b2c3d4-e5f6-7890-abcd-000000000001', 1000, 'hot')], 5);
+    expect(states[0]).toEqual({ id: 'a1b2c3d4-e5f6-7890-abcd-000000000001', hot: true, warm: false, cold: false });
   });
 
   test('hot, warm, and cold are mutually exclusive — exactly one is true per session', () => {
-    const entries = makeEntries([5_000, 60_000, 5 * 60_000]);
-    const states  = buildSessionStates(entries, 1_000_000, HOT_MS, WARM_MS, 5);
+    const states = rankSessionStates([
+      entry('a1b2c3d4-e5f6-7890-abcd-000000000001', 3000, 'hot'),
+      entry('a1b2c3d4-e5f6-7890-abcd-000000000002', 2000, 'warm'),
+      entry('a1b2c3d4-e5f6-7890-abcd-000000000003', 1000, 'cold'),
+    ], 5);
     for (const s of states) {
       expect([s.hot, s.warm, s.cold].filter(Boolean).length).toBe(1);
     }
   });
 
   test('returns most recently active first', () => {
-    const now = 1_000_000;
     const id1 = 'a1b2c3d4-e5f6-7890-abcd-000000000001';
     const id2 = 'a1b2c3d4-e5f6-7890-abcd-000000000002';
-    const entries = [
-      [id1, now - 60_000],  // older
-      [id2, now - 5_000],   // newer
-    ];
-    const states = buildSessionStates(entries, now, HOT_MS, WARM_MS, 5);
+    const states = rankSessionStates([entry(id1, 1000, 'hot'), entry(id2, 5000, 'hot')], 5);
     expect(states[0].id).toBe(id2);
     expect(states[1].id).toBe(id1);
   });
 
   test('caps result at maxCount', () => {
-    const entries = makeEntries([1000, 2000, 3000, 4000, 5000, 6000]);
-    const states  = buildSessionStates(entries, 1_000_000, HOT_MS, WARM_MS, 5);
-    expect(states.length).toBe(5);
-  });
-
-  test('each state has id, hot, warm, cold fields', () => {
-    const entries = makeEntries([1000]);
-    const states  = buildSessionStates(entries, 1_000_000, HOT_MS, WARM_MS, 5);
-    expect(states[0]).toHaveProperty('id');
-    expect(states[0]).toHaveProperty('hot');
-    expect(states[0]).toHaveProperty('warm');
-    expect(states[0]).toHaveProperty('cold');
+    const entries = [1, 2, 3, 4, 5, 6].map(i =>
+      entry(`a1b2c3d4-e5f6-7890-abcd-00000000000${i}`, i * 1000, 'hot'));
+    expect(rankSessionStates(entries, 5).length).toBe(5);
   });
 
   test('returns empty array for empty entries', () => {
-    const states = buildSessionStates([], 1_000_000, HOT_MS, WARM_MS, 5);
-    expect(states).toEqual([]);
-  });
-
-  test('session exactly at HOT_MS boundary is not hot', () => {
-    const now = 1_000_000;
-    const entries = [['a1b2c3d4-e5f6-7890-abcd-000000000001', now - HOT_MS]];
-    const states  = buildSessionStates(entries, now, HOT_MS, WARM_MS, 5);
-    expect(states[0].hot).toBe(false);
-  });
-
-  test('session exactly at WARM_MS boundary is not warm', () => {
-    const now = 1_000_000;
-    const entries = [['a1b2c3d4-e5f6-7890-abcd-000000000001', now - WARM_MS]];
-    const states  = buildSessionStates(entries, now, HOT_MS, WARM_MS, 5);
-    expect(states[0].warm).toBe(false);
-  });
-});
-
-// ─── resolveSessionTimingMs ───────────────────────────────────────────────────
-
-describe('resolveSessionTimingMs', () => {
-  test('defaults to 30/120/120 seconds when cfg has no timing keys', () => {
-    const t = resolveSessionTimingMs({});
-    expect(t.hotMs).toBe(30 * 1000);
-    expect(t.warmMs).toBe((30 + 120) * 1000);
-    expect(t.pruneMs).toBe((30 + 120 + 120) * 1000);
-  });
-
-  test('uses cfg values when all three are set', () => {
-    const t = resolveSessionTimingMs({ hotSeconds: 10, warmSeconds: 20, coldSeconds: 30 });
-    expect(t.hotMs).toBe(10 * 1000);
-    expect(t.warmMs).toBe(30 * 1000);
-    expect(t.pruneMs).toBe(60 * 1000);
-  });
-
-  test('defaults only the unset fields when cfg partially sets timing keys', () => {
-    const t = resolveSessionTimingMs({ hotSeconds: 5 });
-    expect(t.hotMs).toBe(5 * 1000);
-    expect(t.warmMs).toBe((5 + 120) * 1000);
-    expect(t.pruneMs).toBe((5 + 120 + 120) * 1000);
-  });
-
-  test('falls back to the 30s hotSeconds default when hotSeconds is a non-numeric string', () => {
-    const t = resolveSessionTimingMs({ hotSeconds: 'abc' });
-    expect(t.hotMs).toBe(30 * 1000);
-    expect(t.warmMs).toBe((30 + 120) * 1000);
-    expect(t.pruneMs).toBe((30 + 120 + 120) * 1000);
-  });
-
-  test('falls back to the 30s hotSeconds default when hotSeconds is 0', () => {
-    const t = resolveSessionTimingMs({ hotSeconds: 0 });
-    expect(t.hotMs).toBe(30 * 1000);
-  });
-
-  test('falls back to the 30s hotSeconds default when hotSeconds is negative', () => {
-    const t = resolveSessionTimingMs({ hotSeconds: -5 });
-    expect(t.hotMs).toBe(30 * 1000);
-  });
-
-  test('falls back to the 30s hotSeconds default when hotSeconds is a non-integer', () => {
-    const t = resolveSessionTimingMs({ hotSeconds: 1.5 });
-    expect(t.hotMs).toBe(30 * 1000);
+    expect(rankSessionStates([], 5)).toEqual([]);
   });
 });
 
