@@ -43,6 +43,9 @@ peon-pet border [on|off]       # get or set borders (live)
 peon-pet corner [pos]          # get or set corner: bl, br, tl, tr (live)
 peon-pet corner-radius [px]   # get or set window corner radius (live)
 peon-pet remote [url]          # get or set peon-ping remote URL (live)
+peon-pet hot-seconds [secs]    # get or set how long a session stays hot (default 30, live)
+peon-pet warm-seconds [secs]   # get or set how long a session stays warm after hot (default 120, live)
+peon-pet cold-seconds [secs]   # get or set how long a session stays cold before pruning (default 120, live)
 peon-pet status                # show current config
 peon-pet status --verbose      # + config file path and LaunchAgent state
 peon-pet install               # install as macOS LaunchAgent
@@ -81,8 +84,10 @@ peon-pet uninstall
 
 Right-click the dock icon:
 
-- **Hide Pet** / **Show Pet** — toggle visibility without quitting
-- **Quit** — exit completely
+- **Snap to Corner** — move the pet to a screen corner (the corner it's already in is greyed out)
+- **Show Dev Console** / **Hide Dev Console** — toggle a DevTools window for the pet's renderer
+
+(Hide and Quit are the standard macOS dock items for any running app.)
 
 ## Animations
 
@@ -101,10 +106,12 @@ The orc stays in typing mode while any session is actively working (event within
 Up to 10 glowing orbs appear above the orc — one per tracked Claude Code session:
 
 - **Bright green** — active (event within last 30 s)
-- **Dim green** — idle (last event 30 s–2 min ago)
-- **Gray** — cold (last event 2–4 min ago)
+- **Dim green** — idle (last event 30 s–2.5 min ago)
+- **Gray** — cold (last event 2.5–4.5 min ago)
 
-Sessions are removed when Claude Code fires `SessionEnd`, or automatically after 4 min of inactivity.
+These are the defaults — each phase (`hot-seconds`/`warm-seconds`/`cold-seconds`) is independently configurable; see the CLI commands above.
+
+Sessions are removed when Claude Code fires `SessionEnd`, or automatically after 4.5 min of inactivity (by default).
 
 Hover over a dot to see the project folder and status. Hover anywhere on the widget to see all active project names.
 

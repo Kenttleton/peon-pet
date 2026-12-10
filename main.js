@@ -5,6 +5,7 @@ const {
   isValidSessionId,
   createSessionTracker,
   buildSessionStates,
+  resolveSessionTimingMs,
   EVENT_TO_ANIM,
 } = require('./lib/session-tracker');
 const { JsonlWatcher } = require('./lib/jsonl-watcher');
@@ -13,7 +14,7 @@ const { loadManifestFromDir, resolvePack } = require('./lib/ceap-manifest');
 const { migrateLegacyCharacters } = require('./lib/ceap-migration');
 const { computeWindowSize } = require('./lib/pet-size');
 const { ConfigManager } = require('./lib/config-manager');
-const { WindowManager, createMainWindowState, createTooltipWindowState, createSubAgentWindowState } = require('./lib/window-manager');
+const { WindowManager, createMainWindowState, createTooltipWindowState, createSubAgentWindowState, createDevToolsWindowState } = require('./lib/window-manager');
 const { withCacheHeaders } = require('./lib/asset-headers');
 const { initLogger, tagConsoleMessages } = require('./lib/logger');
 const { rankSubagents, reconcileSubagentWindows } = require('./lib/subagent-ranking');
@@ -38,7 +39,6 @@ protocol.registerSchemesAsPrivileged([
 ]);
 
 let win;
-let petVisible = true;
 const subAgentWindows = new Map(); // session_id → BrowserWindow
 const dummySessionIds = new Set(); // dev-only: protected from sync cleanup
 const SUB_AGENT_TTL_MS = 10 * 60 * 1000; // 10 min — destroy stale windows if SubagentStop never fired
@@ -61,7 +61,10 @@ let pendingTooltipAnchor = { x: 0, y: 0 };
 
 const wm = new WindowManager();
 wm.on('drag-ended', (key, { x, y }) => {
-  if (key === 'main') cfgMgr.saveWindowState({ windowX: x, windowY: y });
+  if (key === 'main') {
+    cfgMgr.saveWindowState({ windowX: x, windowY: y });
+    refreshDockMenu();
+  }
 });
 
 function ensureTooltipWindow() {
@@ -313,10 +316,7 @@ const tracker = createSessionTracker();
 const sessionCwds = new Map();  // session_id → cwd string
 const remoteSessionIds = new Set();
 const remoteLastEvents = new Map();  // session_id → last event string
-const HOT_MS  = 30 * 1000;       // 30s  — actively working right now
-const WARM_MS = 2 * 60 * 1000;   // 2min — session open but idle
-const COLD_MS = 2 * 60 * 1000;   // 2min — cold grace period after warm ends, before pruning
-const SESSION_PRUNE_MS = WARM_MS + COLD_MS;  // cascades off WARM_MS: 4min total from last activity to prune
+let hotMs, warmMs, pruneMs;
 
 async function readRemoteState(baseUrl) {
   try {
@@ -397,12 +397,20 @@ function createSubAgentWindow(sessionId) {
   if (subAgentWindows.has(sessionId)) return;
 
   const { width: subW, height: subH } = windowSizeForVariant(subAgentDisplayVariant(), true);
+  const initialState = createSubAgentWindowState('main', 'subagent-pet', 20, 0, subW, subH);
 
   const subWin = new BrowserWindow({
     width: subW,
     height: subH,
     x: 20,
     y: 0, // provisional — repositionSubAgentWindows() below fixes this immediately
+    // Computed from the real initial state plus wm's own live gate, at the
+    // exact moment of creation — not a static show:false guess that
+    // register()'s _reconcile()/_applyVisibility() corrects a moment later.
+    // This keeps a sub-agent window created while the app is natively
+    // hidden from popping on screen (Electron's own show:true default),
+    // while matching whatever the gate would decide anyway.
+    show: wm.shouldShowOnCreate(initialState),
     transparent: true,
     frame: false,
     roundedCorners: false,
@@ -447,8 +455,7 @@ function createSubAgentWindow(sessionId) {
   });
 
   subAgentWindows.set(sessionId, subWin);
-  wm.register(sessionId, subWin, createSubAgentWindowState('main', 'subagent-pet', 20, 0, subW, subH));
-  if (!petVisible) wm.updateState(sessionId, { visible: false });
+  wm.register(sessionId, subWin, initialState);
   repositionSubAgentWindows();
 }
 
@@ -552,7 +559,7 @@ function handleSessionEvent({ sessionId, event, cwd, timestamp }) {
 
 function sendSessionUpdate(now) {
   if (!win || win.isDestroyed()) return;
-  const sessions = buildSessionStates(tracker.entries(), now, HOT_MS, WARM_MS, 10);
+  const sessions = buildSessionStates(tracker.entries(), now, hotMs, warmMs, 10);
   win.webContents.send('session-update', {
     sessions: sessions.map(s => ({
       ...s,
@@ -627,7 +634,7 @@ function startPolling() {
   pollingWatcher.start();
 
   // Heartbeat: refresh session hot/warm status so the pet correctly decays,
-  // and prune sessions that have gone cold past SESSION_PRUNE_MS — this is the
+  // and prune sessions that have gone cold past pruneMs — this is the
   // only place pruning happens, so a cold dot clears on its own timer instead
   // of waiting on the next unrelated session event to trigger a check.
   // Sessions with pending tools are kept hot so the pet stays awake during long tool runs.
@@ -659,7 +666,7 @@ function startPolling() {
     }
     for (const key of staleSubagentKeys) removeKnownSubagent(key);
 
-    tracker.prune(now - SESSION_PRUNE_MS);
+    tracker.prune(now - pruneMs);
     for (const id of sessionCwds.keys()) {
       if (!tracker.entries().some(([sid]) => sid === id)) sessionCwds.delete(id);
     }
@@ -738,41 +745,65 @@ function snapToCorner(corner) {
   const ny = display.workArea.y + y;
   wm.updateState('main', { x: nx, y: ny });
   cfgMgr.saveWindowState({ windowX: nx, windowY: ny });
+  refreshDockMenu();
 }
 
-function buildDockMenu() {
+function buildDockMenu({ devToolsOpen, activeCorner }) {
   return Menu.buildFromTemplate([
-    {
-      label: petVisible ? 'Hide Pet' : 'Show Pet',
-      click() {
-        if (!win || win.isDestroyed()) return;
-        if (petVisible) {
-          wm.emit('hide-all');
-        } else {
-          wm.emit('show-all');
-        }
-        petVisible = !petVisible;
-        app.dock.setMenu(buildDockMenu());
-      },
-    },
+    { label: 'Snap to Corner', submenu: [
+        { label: 'Bottom Left',  enabled: activeCorner !== 'bottom-left',  click() { snapToCorner('bottom-left');  refreshDockMenu(); } },
+        { label: 'Bottom Right', enabled: activeCorner !== 'bottom-right', click() { snapToCorner('bottom-right'); refreshDockMenu(); } },
+        { label: 'Top Left',     enabled: activeCorner !== 'top-left',     click() { snapToCorner('top-left');     refreshDockMenu(); } },
+        { label: 'Top Right',    enabled: activeCorner !== 'top-right',    click() { snapToCorner('top-right');    refreshDockMenu(); } },
+      ] },
     { type: 'separator' },
-    {
-      label: 'Snap to Corner',
-      submenu: [
-        { label: 'Bottom Left',  click() { snapToCorner('bottom-left');  } },
-        { label: 'Bottom Right', click() { snapToCorner('bottom-right'); } },
-        { label: 'Top Left',     click() { snapToCorner('top-left');     } },
-        { label: 'Top Right',    click() { snapToCorner('top-right');    } },
-      ],
-    },
-    { type: 'separator' },
-    {
-      label: 'Quit',
-      click() {
-        app.quit();
-      },
-    },
+    { label: devToolsOpen ? 'Hide Dev Console' : 'Show Dev Console', click() { toggleDevConsole(); } },
   ]);
+}
+
+function getActiveCorner() {
+  if (!win || win.isDestroyed()) return null;
+  const [w, h] = win.getSize();
+  const [curX, curY] = win.getPosition();
+  const display = screen.getDisplayNearestPoint({ x: curX, y: curY });
+  for (const corner of ['bottom-left', 'bottom-right', 'top-left', 'top-right']) {
+    const { x, y } = cornerPosition(corner, display.workArea.width, display.workArea.height, w, h);
+    if (display.workArea.x + x === curX && display.workArea.y + y === curY) return corner;
+  }
+  return null;
+}
+
+function currentDockMenuState() {
+  return {
+    devToolsOpen,
+    activeCorner: getActiveCorner(),
+  };
+}
+
+function refreshDockMenu() {
+  if (process.platform === 'darwin') app.dock.setMenu(buildDockMenu(currentDockMenuState()));
+}
+
+function toggleDevConsole() {
+  if (!win || win.isDestroyed()) return;
+  // win.webContents.closeDevTools() is a no-op once the DevTools UI has
+  // been redirected into an external window via setDevToolsWebContents
+  // (verified empirically — it neither closes the window nor fires
+  // devtools-closed). Closing devtoolsWin itself is what actually detaches
+  // DevTools and fires devtools-closed on win.webContents, same as the
+  // user closing it by hand. But devToolsOpen can also become true via a
+  // path that never went through openDevToolsWindow() at all — e.g.
+  // Electron's default "Toggle Developer Tools" menu-bar item/shortcut,
+  // which this app never disables — in which case devtoolsWin stays null
+  // and there is nothing to .close(). closeDevTools() does work for that
+  // undetached path, so fall back to it when devtoolsWin isn't the one
+  // that's actually open.
+  if (devToolsOpen) {
+    if (devtoolsWin && !devtoolsWin.isDestroyed()) devtoolsWin.close();
+    else win.webContents.closeDevTools();
+  } else {
+    openDevToolsWindow();
+  }
 }
 
 const { WIN_MARGIN, cornerPosition } = require('./lib/window-position');
@@ -784,12 +815,13 @@ async function applyConfigHotReload() {
   const newScale = resolveScale(cfg);
   if (newScale !== null) scale = newScale;
   borderEnabled = resolveBorderEnabled(cfg);
+  ({ hotMs, warmMs, pruneMs } = resolveSessionTimingMs(cfg));
 
   const packInfo = reloadPack(cfg);
   if (packInfo) {
     app.setName(packInfo.displayName);
     if (process.platform === 'darwin') {
-      app.dock.setMenu(buildDockMenu());
+      refreshDockMenu();
       setupDockIcon();
     }
   }
@@ -921,6 +953,44 @@ async function setupDockIcon() {
   app.dock.setIcon(nativeImage.createFromBuffer(fs.readFileSync(iconPath), { scaleFactor: iconScale }));
 }
 
+let devtoolsWin = null;
+// Tracked separately from webContents.isDevToolsOpened(): that query
+// reports false while DevTools is rendered into a redirected BrowserWindow
+// via setDevToolsWebContents (verified empirically — the devtools-opened/
+// devtools-closed events still fire correctly in that configuration, so
+// they're the reliable source of truth here).
+let devToolsOpen = false;
+
+function openDevToolsWindow() {
+  // Guard against a double-open race: the async 'devtools-opened' event is
+  // the only thing that flips devToolsOpen, so a fast repeat click (or a
+  // second call landing while --dev's auto-open is still in flight) could
+  // otherwise orphan the first window — never destroyed, no longer tracked.
+  // Routed through wm.updateState (not devtoolsWin.focus() directly) so a
+  // suppressed (app-hidden) devtoolsWin stays correctly suppressed instead
+  // of being forced visible outside WindowManager's gate; when the app is
+  // not hidden this still shows+focuses it, same as a direct .focus() would.
+  if (devtoolsWin && !devtoolsWin.isDestroyed()) {
+    wm.updateState('devtools', { visible: true });
+    return;
+  }
+
+  const initialState = createDevToolsWindowState();
+  // Computed from the real initial state plus wm's own live gate, at the
+  // exact moment of creation — see createSubAgentWindow's identical comment
+  // above for the full reasoning. Empirically verified (standalone Electron
+  // script) that show:false + setDevToolsWebContents +
+  // openDevTools({mode:'detach'}) compose correctly: the window stays
+  // invisible through the whole open sequence when this evaluates false.
+  devtoolsWin = new BrowserWindow({
+    width: 900, height: 600, title: 'DevTools',
+    show: wm.shouldShowOnCreate(initialState),
+  });
+  win.webContents.setDevToolsWebContents(devtoolsWin.webContents);
+  win.webContents.openDevTools({ mode: 'detach' });
+  wm.register('devtools', devtoolsWin, initialState);
+}
+
 function createWindow() {
   const ws = cfgMgr.getWindowState();
   const sleepingVariant = resolvedPack.categories.sleeping[0];
@@ -969,13 +1039,23 @@ function createWindow() {
   win.on('move', repositionSubAgentWindows);
   win.on('resize', repositionSubAgentWindows);
 
-  if (IS_DEV) {
-    win.webContents.openDevTools({ mode: 'detach' });
-  }
+  if (IS_DEV) openDevToolsWindow();
 
   // Reset drag if renderer reloads or crashes
   win.webContents.on('did-finish-load', () => {
     wm.emit('drag-stop', 'main');
+  });
+
+  win.webContents.on('devtools-closed', () => {
+    wm.unregister('devtools');
+    if (devtoolsWin && !devtoolsWin.isDestroyed()) devtoolsWin.destroy();
+    devtoolsWin = null;
+    devToolsOpen = false;
+    refreshDockMenu();
+  });
+  win.webContents.on('devtools-opened', () => {
+    devToolsOpen = true;
+    refreshDockMenu();
   });
 
   // Clean up sub-agent windows when main window closes
@@ -1089,6 +1169,7 @@ if (!gotLock) {
       return;
     }
     borderEnabled = resolveBorderEnabled(raw);
+    ({ hotMs, warmMs, pruneMs } = resolveSessionTimingMs(raw));
 
     const packInfo = registerPetProtocol(raw);
     if (!packInfo) {
@@ -1099,10 +1180,16 @@ if (!gotLock) {
     loadActiveSubagentLayout();
     createWindow();
     if (process.platform === 'darwin') {
-      app.dock.setMenu(buildDockMenu());
+      refreshDockMenu();
       setupDockIcon();
     }
     watchConfig();
   });
   app.on('window-all-closed', () => app.quit());
+  // Fires on macOS when the app becomes active again — including after
+  // Cmd+H / dock un-hide — which is the only place anything re-attempts a
+  // window that the app-hidden gate suppressed at creation time (sub-agent
+  // and devtools windows never get an ordinary updateState({visible:true})
+  // call the way the tooltip does). See WindowManager#flushSuppressed.
+  app.on('did-become-active', () => wm.flushSuppressed());
 }

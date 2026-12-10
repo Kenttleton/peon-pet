@@ -1,6 +1,6 @@
 'use strict';
 
-const { WindowManager, createMainWindowState, createTooltipWindowState, createSubAgentWindowState } = require('../lib/window-manager');
+const { WindowManager, createMainWindowState, createTooltipWindowState, createSubAgentWindowState, createDevToolsWindowState } = require('../lib/window-manager');
 
 function makeWin(opts = {}) {
   const { destroyed = false, x = 0, y = 0, w = 100, h = 100 } = opts;
@@ -505,5 +505,145 @@ describe('polling loop', () => {
     expect(clearSpy).toHaveBeenCalled();
     clearSpy.mockRestore();
     jest.useRealTimers();
+  });
+});
+
+// ─── devtools state factory ──────────────────────────────────────────────────
+
+describe('createDevToolsWindowState', () => {
+  test('visible, trackHover false, isDraggable false, linkedTo null', () => {
+    const s = createDevToolsWindowState();
+    expect(s.visible).toBe(true);
+    expect(s.trackHover).toBe(false);
+    expect(s.isDraggable).toBe(false);
+    expect(s.linkedTo).toBeNull();
+    expect(s.group).toBeNull();
+  });
+});
+
+// ─── isAppHidden gate ────────────────────────────────────────────────────────
+
+describe('isAppHidden gate', () => {
+  test('register() does not call show() when isAppHidden() returns true', () => {
+    const wm = new WindowManager({ screen: makeScreen(), isAppHidden: () => true });
+    const w = makeWin();
+    wm.register('main', w, createMainWindowState(0, 0, 100, 100)); // visible: true by default
+    expect(w._showCount).toBe(0);
+  });
+
+  test('register() calls show() normally when isAppHidden() returns false', () => {
+    const wm = new WindowManager({ screen: makeScreen(), isAppHidden: () => false });
+    const w = makeWin();
+    wm.register('main', w, createMainWindowState(0, 0, 100, 100));
+    expect(w._showCount).toBe(1);
+  });
+
+  test('updateState({visible:true}) suppressed while hidden, and state.visible reflects the suppression', () => {
+    const wm = new WindowManager({ screen: makeScreen(), isAppHidden: () => true });
+    const w = makeWin();
+    wm.register('tooltip', w, createTooltipWindowState('main')); // visible: false by default, no show() yet
+    wm.updateState('tooltip', { visible: true });
+    expect(w._showCount).toBe(0);
+    expect(wm.getState('tooltip').visible).toBe(false);
+  });
+
+  test('a later updateState({visible:true}) while unhidden actually shows it', () => {
+    let hidden = true;
+    const wm = new WindowManager({ screen: makeScreen(), isAppHidden: () => hidden });
+    const w = makeWin();
+    wm.register('tooltip', w, createTooltipWindowState('main'));
+    wm.updateState('tooltip', { visible: true }); // suppressed
+    hidden = false;
+    wm.updateState('tooltip', { visible: true }); // state.visible was false, so this is a real change
+    expect(w._showInactiveCount).toBe(1); // tooltip state has showInactive: true, so it calls showInactive(), not show()
+    expect(w._showCount).toBe(0);
+    expect(wm.getState('tooltip').visible).toBe(true);
+  });
+
+  test('hiding is never suppressed by isAppHidden', () => {
+    let hidden = false;
+    const wm = new WindowManager({ screen: makeScreen(), isAppHidden: () => hidden });
+    const w = makeWin();
+    wm.register('main', w, createMainWindowState(0, 0, 100, 100)); // visible:true, shown while not hidden
+    hidden = true; // app becomes hidden; hiding must still go through
+    wm.updateState('main', { visible: false });
+    expect(w._hideCount).toBe(1);
+  });
+
+  test('defaults to a no-op (not hidden) when isAppHidden is not provided', () => {
+    const wm = new WindowManager({ screen: makeScreen() });
+    const w = makeWin();
+    wm.register('main', w, createMainWindowState(0, 0, 100, 100));
+    expect(w._showCount).toBe(1);
+  });
+
+  // ─── flushSuppressed ────────────────────────────────────────────────────
+
+  test('flushSuppressed() shows a window suppressed at registration once isAppHidden() flips to false', () => {
+    let hidden = true;
+    const wm = new WindowManager({ screen: makeScreen(), isAppHidden: () => hidden });
+    const w = makeWin();
+    wm.register('main', w, createMainWindowState(0, 0, 100, 100)); // visible:true, suppressed on register
+    expect(w._showCount).toBe(0);
+    hidden = false;
+    wm.flushSuppressed();
+    expect(w._showCount).toBe(1);
+    expect(wm.getState('main').visible).toBe(true);
+  });
+
+  test('flushSuppressed() is a no-op while still hidden', () => {
+    const wm = new WindowManager({ screen: makeScreen(), isAppHidden: () => true });
+    const w = makeWin();
+    wm.register('main', w, createMainWindowState(0, 0, 100, 100)); // suppressed on register
+    wm.flushSuppressed();
+    expect(w._showCount).toBe(0);
+    expect(wm.getState('main').visible).toBe(false);
+  });
+
+  test('flushSuppressed() does not affect a window that was never suppressed', () => {
+    const wm = new WindowManager({ screen: makeScreen(), isAppHidden: () => false });
+    const w = makeWin();
+    wm.register('main', w, createMainWindowState(0, 0, 100, 100)); // shown normally on register
+    expect(w._showCount).toBe(1);
+    wm.flushSuppressed();
+    expect(w._showCount).toBe(1); // unchanged — no spurious show() call
+  });
+
+  test('suppressed window, then explicit updateState({visible:false}), then flushSuppressed() does NOT show it', () => {
+    let hidden = true;
+    const wm = new WindowManager({ screen: makeScreen(), isAppHidden: () => hidden });
+    const w = makeWin();
+    wm.register('main', w, createMainWindowState(0, 0, 100, 100)); // suppressed on register
+    expect(w._showCount).toBe(0);
+    // state.visible is already false, so this is a false→false no-op diff —
+    // but it must still clear _suppressedByHidden, since the caller is
+    // explicitly asking for hidden, not accidentally suppressed.
+    wm.updateState('main', { visible: false });
+    hidden = false;
+    wm.flushSuppressed();
+    expect(w._showCount).toBe(0); // must stay hidden — explicit hide, not the app-hidden gate
+    expect(wm.getState('main').visible).toBe(false);
+  });
+});
+
+// ─── shouldShowOnCreate ───────────────────────────────────────────────────────
+
+describe('shouldShowOnCreate', () => {
+  test('true when state.visible is true and isAppHidden() is false', () => {
+    const wm = new WindowManager({ screen: makeScreen(), isAppHidden: () => false });
+    const state = createMainWindowState(0, 0, 100, 100); // visible: true
+    expect(wm.shouldShowOnCreate(state)).toBe(true);
+  });
+
+  test('false when isAppHidden() is true, regardless of state.visible', () => {
+    const wm = new WindowManager({ screen: makeScreen(), isAppHidden: () => true });
+    const state = createMainWindowState(0, 0, 100, 100); // visible: true
+    expect(wm.shouldShowOnCreate(state)).toBe(false);
+  });
+
+  test('false when state.visible is false, regardless of isAppHidden()', () => {
+    const wm = new WindowManager({ screen: makeScreen(), isAppHidden: () => false });
+    const state = createTooltipWindowState('main'); // visible: false
+    expect(wm.shouldShowOnCreate(state)).toBe(false);
   });
 });

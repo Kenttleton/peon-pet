@@ -4,6 +4,7 @@ const {
   isValidSessionId,
   createSessionTracker,
   buildSessionStates,
+  resolveSessionTimingMs,
   EVENT_TO_ANIM,
 } = require('../lib/session-tracker');
 
@@ -232,6 +233,53 @@ describe('buildSessionStates', () => {
     const entries = [['a1b2c3d4-e5f6-7890-abcd-000000000001', now - WARM_MS]];
     const states  = buildSessionStates(entries, now, HOT_MS, WARM_MS, 5);
     expect(states[0].warm).toBe(false);
+  });
+});
+
+// ─── resolveSessionTimingMs ───────────────────────────────────────────────────
+
+describe('resolveSessionTimingMs', () => {
+  test('defaults to 30/120/120 seconds when cfg has no timing keys', () => {
+    const t = resolveSessionTimingMs({});
+    expect(t.hotMs).toBe(30 * 1000);
+    expect(t.warmMs).toBe((30 + 120) * 1000);
+    expect(t.pruneMs).toBe((30 + 120 + 120) * 1000);
+  });
+
+  test('uses cfg values when all three are set', () => {
+    const t = resolveSessionTimingMs({ hotSeconds: 10, warmSeconds: 20, coldSeconds: 30 });
+    expect(t.hotMs).toBe(10 * 1000);
+    expect(t.warmMs).toBe(30 * 1000);
+    expect(t.pruneMs).toBe(60 * 1000);
+  });
+
+  test('defaults only the unset fields when cfg partially sets timing keys', () => {
+    const t = resolveSessionTimingMs({ hotSeconds: 5 });
+    expect(t.hotMs).toBe(5 * 1000);
+    expect(t.warmMs).toBe((5 + 120) * 1000);
+    expect(t.pruneMs).toBe((5 + 120 + 120) * 1000);
+  });
+
+  test('falls back to the 30s hotSeconds default when hotSeconds is a non-numeric string', () => {
+    const t = resolveSessionTimingMs({ hotSeconds: 'abc' });
+    expect(t.hotMs).toBe(30 * 1000);
+    expect(t.warmMs).toBe((30 + 120) * 1000);
+    expect(t.pruneMs).toBe((30 + 120 + 120) * 1000);
+  });
+
+  test('falls back to the 30s hotSeconds default when hotSeconds is 0', () => {
+    const t = resolveSessionTimingMs({ hotSeconds: 0 });
+    expect(t.hotMs).toBe(30 * 1000);
+  });
+
+  test('falls back to the 30s hotSeconds default when hotSeconds is negative', () => {
+    const t = resolveSessionTimingMs({ hotSeconds: -5 });
+    expect(t.hotMs).toBe(30 * 1000);
+  });
+
+  test('falls back to the 30s hotSeconds default when hotSeconds is a non-integer', () => {
+    const t = resolveSessionTimingMs({ hotSeconds: 1.5 });
+    expect(t.hotMs).toBe(30 * 1000);
   });
 });
 
