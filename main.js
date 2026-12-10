@@ -397,16 +397,20 @@ function createSubAgentWindow(sessionId) {
   if (subAgentWindows.has(sessionId)) return;
 
   const { width: subW, height: subH } = windowSizeForVariant(subAgentDisplayVariant(), true);
+  const initialState = createSubAgentWindowState('main', 'subagent-pet', 20, 0, subW, subH);
 
   const subWin = new BrowserWindow({
     width: subW,
     height: subH,
     x: 20,
     y: 0, // provisional — repositionSubAgentWindows() below fixes this immediately
-    show: false, // WindowManager's register()→_reconcile()→_applyVisibility() is
-    // the only thing that shows this window — this keeps a sub-agent window
-    // created while the app is natively hidden from popping on screen before
-    // the app-hidden gate ever runs (see lib/window-manager.js's isAppHidden gate).
+    // Computed from the real initial state plus wm's own live gate, at the
+    // exact moment of creation — not a static show:false guess that
+    // register()'s _reconcile()/_applyVisibility() corrects a moment later.
+    // This keeps a sub-agent window created while the app is natively
+    // hidden from popping on screen (Electron's own show:true default),
+    // while matching whatever the gate would decide anyway.
+    show: wm.shouldShowOnCreate(initialState),
     transparent: true,
     frame: false,
     roundedCorners: false,
@@ -451,7 +455,7 @@ function createSubAgentWindow(sessionId) {
   });
 
   subAgentWindows.set(sessionId, subWin);
-  wm.register(sessionId, subWin, createSubAgentWindowState('main', 'subagent-pet', 20, 0, subW, subH));
+  wm.register(sessionId, subWin, initialState);
   repositionSubAgentWindows();
 }
 
@@ -962,16 +966,29 @@ function openDevToolsWindow() {
   // the only thing that flips devToolsOpen, so a fast repeat click (or a
   // second call landing while --dev's auto-open is still in flight) could
   // otherwise orphan the first window — never destroyed, no longer tracked.
-  if (devtoolsWin && !devtoolsWin.isDestroyed()) { devtoolsWin.focus(); return; }
+  // Routed through wm.updateState (not devtoolsWin.focus() directly) so a
+  // suppressed (app-hidden) devtoolsWin stays correctly suppressed instead
+  // of being forced visible outside WindowManager's gate; when the app is
+  // not hidden this still shows+focuses it, same as a direct .focus() would.
+  if (devtoolsWin && !devtoolsWin.isDestroyed()) {
+    wm.updateState('devtools', { visible: true });
+    return;
+  }
 
-  // show:false, same reasoning as subWin above — empirically verified that
-  // show:false + setDevToolsWebContents + openDevTools({mode:'detach'})
-  // compose correctly: the window stays hidden until WindowManager's gate
-  // explicitly shows it (openDevTools does not force it visible).
-  devtoolsWin = new BrowserWindow({ width: 900, height: 600, title: 'DevTools', show: false });
+  const initialState = createDevToolsWindowState();
+  // Computed from the real initial state plus wm's own live gate, at the
+  // exact moment of creation — see createSubAgentWindow's identical comment
+  // above for the full reasoning. Empirically verified (standalone Electron
+  // script) that show:false + setDevToolsWebContents +
+  // openDevTools({mode:'detach'}) compose correctly: the window stays
+  // invisible through the whole open sequence when this evaluates false.
+  devtoolsWin = new BrowserWindow({
+    width: 900, height: 600, title: 'DevTools',
+    show: wm.shouldShowOnCreate(initialState),
+  });
   win.webContents.setDevToolsWebContents(devtoolsWin.webContents);
   win.webContents.openDevTools({ mode: 'detach' });
-  wm.register('devtools', devtoolsWin, createDevToolsWindowState());
+  wm.register('devtools', devtoolsWin, initialState);
 }
 
 function createWindow() {

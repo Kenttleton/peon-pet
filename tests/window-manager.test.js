@@ -608,4 +608,42 @@ describe('isAppHidden gate', () => {
     wm.flushSuppressed();
     expect(w._showCount).toBe(1); // unchanged — no spurious show() call
   });
+
+  test('suppressed window, then explicit updateState({visible:false}), then flushSuppressed() does NOT show it', () => {
+    let hidden = true;
+    const wm = new WindowManager({ screen: makeScreen(), isAppHidden: () => hidden });
+    const w = makeWin();
+    wm.register('main', w, createMainWindowState(0, 0, 100, 100)); // suppressed on register
+    expect(w._showCount).toBe(0);
+    // state.visible is already false, so this is a false→false no-op diff —
+    // but it must still clear _suppressedByHidden, since the caller is
+    // explicitly asking for hidden, not accidentally suppressed.
+    wm.updateState('main', { visible: false });
+    hidden = false;
+    wm.flushSuppressed();
+    expect(w._showCount).toBe(0); // must stay hidden — explicit hide, not the app-hidden gate
+    expect(wm.getState('main').visible).toBe(false);
+  });
+});
+
+// ─── shouldShowOnCreate ───────────────────────────────────────────────────────
+
+describe('shouldShowOnCreate', () => {
+  test('true when state.visible is true and isAppHidden() is false', () => {
+    const wm = new WindowManager({ screen: makeScreen(), isAppHidden: () => false });
+    const state = createMainWindowState(0, 0, 100, 100); // visible: true
+    expect(wm.shouldShowOnCreate(state)).toBe(true);
+  });
+
+  test('false when isAppHidden() is true, regardless of state.visible', () => {
+    const wm = new WindowManager({ screen: makeScreen(), isAppHidden: () => true });
+    const state = createMainWindowState(0, 0, 100, 100); // visible: true
+    expect(wm.shouldShowOnCreate(state)).toBe(false);
+  });
+
+  test('false when state.visible is false, regardless of isAppHidden()', () => {
+    const wm = new WindowManager({ screen: makeScreen(), isAppHidden: () => false });
+    const state = createTooltipWindowState('main'); // visible: false
+    expect(wm.shouldShowOnCreate(state)).toBe(false);
+  });
 });
