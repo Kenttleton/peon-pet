@@ -4,8 +4,7 @@ const fs = require('fs');
 const {
   isValidSessionId,
   createSessionTracker,
-  buildSessionStates,
-  resolveSessionTimingMs,
+  rankSessionStates,
   EVENT_TO_ANIM,
 } = require('./lib/session-tracker');
 const { JsonlWatcher } = require('./lib/jsonl-watcher');
@@ -316,7 +315,6 @@ const tracker = createSessionTracker();
 const sessionCwds = new Map();  // session_id → cwd string
 const remoteSessionIds = new Set();
 const remoteLastEvents = new Map();  // session_id → last event string
-let hotMs, warmMs, pruneMs;
 
 async function readRemoteState(baseUrl) {
   try {
@@ -541,8 +539,8 @@ function handleSessionEvent({ sessionId, event, cwd, timestamp }) {
       const existing = tracker.entries();
       const isNew = !existing.some(([id]) => id === sessionId);
       if (isNew && existing.length === 1) {
-        const [oldId, oldTime] = existing[0];
-        if ((now - oldTime) < 5000) tracker.remove(oldId);
+        const [oldId, oldEntry] = existing[0];
+        if ((now - oldEntry.lastActivity) < 5000) tracker.remove(oldId);
       }
     }
     tracker.update(sessionId, now);
@@ -559,7 +557,7 @@ function handleSessionEvent({ sessionId, event, cwd, timestamp }) {
 
 function sendSessionUpdate(now) {
   if (!win || win.isDestroyed()) return;
-  const sessions = buildSessionStates(tracker.entries(), now, hotMs, warmMs, 10);
+  const sessions = rankSessionStates(tracker.entries(), 10);
   win.webContents.send('session-update', {
     sessions: sessions.map(s => ({
       ...s,
@@ -617,7 +615,7 @@ function startPolling() {
   if (pollingWatcher) pollingWatcher.stop();
   if (heartbeatInterval) clearInterval(heartbeatInterval);
   if (remoteInterval) clearInterval(remoteInterval);
-  tracker.prune(Infinity);
+  tracker.clear();
   sessionCwds.clear();
   remoteSessionIds.clear();
   remoteLastEvents.clear();
@@ -633,10 +631,12 @@ function startPolling() {
 
   pollingWatcher.start();
 
-  // Heartbeat: refresh session hot/warm status so the pet correctly decays,
-  // and prune sessions that have gone cold past pruneMs — this is the
-  // only place pruning happens, so a cold dot clears on its own timer instead
-  // of waiting on the next unrelated session event to trigger a check.
+  // Heartbeat: advance each session's hot/warm/cold phase (one tick can cross
+  // several phase boundaries at once, e.g. after the app was asleep) and
+  // remove any session that has exceeded its cold budget — this is the
+  // only place phase advancement/pruning happens, so a cold dot clears on its
+  // own timer instead of waiting on the next unrelated session event to
+  // trigger a check.
   // Sessions with pending tools are kept hot so the pet stays awake during long tool runs.
   // Also runs the TTL sweep for sub-agent windows whose SubagentStop never fired.
   heartbeatInterval = setInterval(() => {
@@ -666,7 +666,7 @@ function startPolling() {
     }
     for (const key of staleSubagentKeys) removeKnownSubagent(key);
 
-    tracker.prune(now - pruneMs);
+    tracker.tick(now, cfgMgr.getAppConfig());
     for (const id of sessionCwds.keys()) {
       if (!tracker.entries().some(([sid]) => sid === id)) sessionCwds.delete(id);
     }
@@ -815,7 +815,6 @@ async function applyConfigHotReload() {
   const newScale = resolveScale(cfg);
   if (newScale !== null) scale = newScale;
   borderEnabled = resolveBorderEnabled(cfg);
-  ({ hotMs, warmMs, pruneMs } = resolveSessionTimingMs(cfg));
 
   const packInfo = reloadPack(cfg);
   if (packInfo) {
@@ -1169,7 +1168,6 @@ if (!gotLock) {
       return;
     }
     borderEnabled = resolveBorderEnabled(raw);
-    ({ hotMs, warmMs, pruneMs } = resolveSessionTimingMs(raw));
 
     const packInfo = registerPetProtocol(raw);
     if (!packInfo) {
