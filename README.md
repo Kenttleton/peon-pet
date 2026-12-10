@@ -84,8 +84,10 @@ peon-pet uninstall
 
 Right-click the dock icon:
 
-- **Hide Pet** / **Show Pet** — toggle visibility without quitting
-- **Quit** — exit completely
+- **Snap to Corner** — move the pet to a screen corner (the corner it's already in is greyed out)
+- **Show Dev Console** / **Hide Dev Console** — toggle a DevTools window for the pet's renderer
+
+(Hide and Quit are the standard macOS dock items for any running app.)
 
 ## Animations
 

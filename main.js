@@ -403,6 +403,10 @@ function createSubAgentWindow(sessionId) {
     height: subH,
     x: 20,
     y: 0, // provisional — repositionSubAgentWindows() below fixes this immediately
+    show: false, // WindowManager's register()→_reconcile()→_applyVisibility() is
+    // the only thing that shows this window — this keeps a sub-agent window
+    // created while the app is natively hidden from popping on screen before
+    // the app-hidden gate ever runs (see lib/window-manager.js's isAppHidden gate).
     transparent: true,
     frame: false,
     roundedCorners: false,
@@ -954,7 +958,17 @@ let devtoolsWin = null;
 let devToolsOpen = false;
 
 function openDevToolsWindow() {
-  devtoolsWin = new BrowserWindow({ width: 900, height: 600, title: 'DevTools' });
+  // Guard against a double-open race: the async 'devtools-opened' event is
+  // the only thing that flips devToolsOpen, so a fast repeat click (or a
+  // second call landing while --dev's auto-open is still in flight) could
+  // otherwise orphan the first window — never destroyed, no longer tracked.
+  if (devtoolsWin && !devtoolsWin.isDestroyed()) { devtoolsWin.focus(); return; }
+
+  // show:false, same reasoning as subWin above — empirically verified that
+  // show:false + setDevToolsWebContents + openDevTools({mode:'detach'})
+  // compose correctly: the window stays hidden until WindowManager's gate
+  // explicitly shows it (openDevTools does not force it visible).
+  devtoolsWin = new BrowserWindow({ width: 900, height: 600, title: 'DevTools', show: false });
   win.webContents.setDevToolsWebContents(devtoolsWin.webContents);
   win.webContents.openDevTools({ mode: 'detach' });
   wm.register('devtools', devtoolsWin, createDevToolsWindowState());
@@ -1155,4 +1169,10 @@ if (!gotLock) {
     watchConfig();
   });
   app.on('window-all-closed', () => app.quit());
+  // Fires on macOS when the app becomes active again — including after
+  // Cmd+H / dock un-hide — which is the only place anything re-attempts a
+  // window that the app-hidden gate suppressed at creation time (sub-agent
+  // and devtools windows never get an ordinary updateState({visible:true})
+  // call the way the tooltip does). See WindowManager#flushSuppressed.
+  app.on('did-become-active', () => wm.flushSuppressed());
 }

@@ -576,4 +576,36 @@ describe('isAppHidden gate', () => {
     wm.register('main', w, createMainWindowState(0, 0, 100, 100));
     expect(w._showCount).toBe(1);
   });
+
+  // ─── flushSuppressed ────────────────────────────────────────────────────
+
+  test('flushSuppressed() shows a window suppressed at registration once isAppHidden() flips to false', () => {
+    let hidden = true;
+    const wm = new WindowManager({ screen: makeScreen(), isAppHidden: () => hidden });
+    const w = makeWin();
+    wm.register('main', w, createMainWindowState(0, 0, 100, 100)); // visible:true, suppressed on register
+    expect(w._showCount).toBe(0);
+    hidden = false;
+    wm.flushSuppressed();
+    expect(w._showCount).toBe(1);
+    expect(wm.getState('main').visible).toBe(true);
+  });
+
+  test('flushSuppressed() is a no-op while still hidden', () => {
+    const wm = new WindowManager({ screen: makeScreen(), isAppHidden: () => true });
+    const w = makeWin();
+    wm.register('main', w, createMainWindowState(0, 0, 100, 100)); // suppressed on register
+    wm.flushSuppressed();
+    expect(w._showCount).toBe(0);
+    expect(wm.getState('main').visible).toBe(false);
+  });
+
+  test('flushSuppressed() does not affect a window that was never suppressed', () => {
+    const wm = new WindowManager({ screen: makeScreen(), isAppHidden: () => false });
+    const w = makeWin();
+    wm.register('main', w, createMainWindowState(0, 0, 100, 100)); // shown normally on register
+    expect(w._showCount).toBe(1);
+    wm.flushSuppressed();
+    expect(w._showCount).toBe(1); // unchanged — no spurious show() call
+  });
 });
