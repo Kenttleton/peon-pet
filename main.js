@@ -5,6 +5,7 @@ const {
   isValidSessionId,
   createSessionTracker,
   buildSessionStates,
+  resolveSessionTimingMs,
   EVENT_TO_ANIM,
 } = require('./lib/session-tracker');
 const { JsonlWatcher } = require('./lib/jsonl-watcher');
@@ -313,10 +314,7 @@ const tracker = createSessionTracker();
 const sessionCwds = new Map();  // session_id → cwd string
 const remoteSessionIds = new Set();
 const remoteLastEvents = new Map();  // session_id → last event string
-const HOT_MS  = 30 * 1000;       // 30s  — actively working right now
-const WARM_MS = 2 * 60 * 1000;   // 2min — session open but idle
-const COLD_MS = 2 * 60 * 1000;   // 2min — cold grace period after warm ends, before pruning
-const SESSION_PRUNE_MS = WARM_MS + COLD_MS;  // cascades off WARM_MS: 4min total from last activity to prune
+let hotMs, warmMs, pruneMs;
 
 async function readRemoteState(baseUrl) {
   try {
@@ -552,7 +550,7 @@ function handleSessionEvent({ sessionId, event, cwd, timestamp }) {
 
 function sendSessionUpdate(now) {
   if (!win || win.isDestroyed()) return;
-  const sessions = buildSessionStates(tracker.entries(), now, HOT_MS, WARM_MS, 10);
+  const sessions = buildSessionStates(tracker.entries(), now, hotMs, warmMs, 10);
   win.webContents.send('session-update', {
     sessions: sessions.map(s => ({
       ...s,
@@ -627,7 +625,7 @@ function startPolling() {
   pollingWatcher.start();
 
   // Heartbeat: refresh session hot/warm status so the pet correctly decays,
-  // and prune sessions that have gone cold past SESSION_PRUNE_MS — this is the
+  // and prune sessions that have gone cold past pruneMs — this is the
   // only place pruning happens, so a cold dot clears on its own timer instead
   // of waiting on the next unrelated session event to trigger a check.
   // Sessions with pending tools are kept hot so the pet stays awake during long tool runs.
@@ -659,7 +657,7 @@ function startPolling() {
     }
     for (const key of staleSubagentKeys) removeKnownSubagent(key);
 
-    tracker.prune(now - SESSION_PRUNE_MS);
+    tracker.prune(now - pruneMs);
     for (const id of sessionCwds.keys()) {
       if (!tracker.entries().some(([sid]) => sid === id)) sessionCwds.delete(id);
     }
@@ -784,6 +782,7 @@ async function applyConfigHotReload() {
   const newScale = resolveScale(cfg);
   if (newScale !== null) scale = newScale;
   borderEnabled = resolveBorderEnabled(cfg);
+  ({ hotMs, warmMs, pruneMs } = resolveSessionTimingMs(cfg));
 
   const packInfo = reloadPack(cfg);
   if (packInfo) {
@@ -1089,6 +1088,7 @@ if (!gotLock) {
       return;
     }
     borderEnabled = resolveBorderEnabled(raw);
+    ({ hotMs, warmMs, pruneMs } = resolveSessionTimingMs(raw));
 
     const packInfo = registerPetProtocol(raw);
     if (!packInfo) {
