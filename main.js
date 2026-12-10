@@ -14,7 +14,7 @@ const { loadManifestFromDir, resolvePack } = require('./lib/ceap-manifest');
 const { migrateLegacyCharacters } = require('./lib/ceap-migration');
 const { computeWindowSize } = require('./lib/pet-size');
 const { ConfigManager } = require('./lib/config-manager');
-const { WindowManager, createMainWindowState, createTooltipWindowState, createSubAgentWindowState } = require('./lib/window-manager');
+const { WindowManager, createMainWindowState, createTooltipWindowState, createSubAgentWindowState, createDevToolsWindowState } = require('./lib/window-manager');
 const { withCacheHeaders } = require('./lib/asset-headers');
 const { initLogger, tagConsoleMessages } = require('./lib/logger');
 const { rankSubagents, reconcileSubagentWindows } = require('./lib/subagent-ranking');
@@ -920,6 +920,15 @@ async function setupDockIcon() {
   app.dock.setIcon(nativeImage.createFromBuffer(fs.readFileSync(iconPath), { scaleFactor: iconScale }));
 }
 
+let devtoolsWin = null;
+
+function openDevToolsWindow() {
+  devtoolsWin = new BrowserWindow({ width: 900, height: 600, title: 'DevTools' });
+  win.webContents.setDevToolsWebContents(devtoolsWin.webContents);
+  win.webContents.openDevTools({ mode: 'detach' });
+  wm.register('devtools', devtoolsWin, createDevToolsWindowState());
+}
+
 function createWindow() {
   const ws = cfgMgr.getWindowState();
   const sleepingVariant = resolvedPack.categories.sleeping[0];
@@ -968,13 +977,17 @@ function createWindow() {
   win.on('move', repositionSubAgentWindows);
   win.on('resize', repositionSubAgentWindows);
 
-  if (IS_DEV) {
-    win.webContents.openDevTools({ mode: 'detach' });
-  }
+  if (IS_DEV) openDevToolsWindow();
 
   // Reset drag if renderer reloads or crashes
   win.webContents.on('did-finish-load', () => {
     wm.emit('drag-stop', 'main');
+  });
+
+  win.webContents.on('devtools-closed', () => {
+    wm.unregister('devtools');
+    if (devtoolsWin && !devtoolsWin.isDestroyed()) devtoolsWin.destroy();
+    devtoolsWin = null;
   });
 
   // Clean up sub-agent windows when main window closes
