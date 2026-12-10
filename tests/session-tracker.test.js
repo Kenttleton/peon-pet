@@ -259,6 +259,28 @@ describe('resolveSessionTimingMs', () => {
     expect(t.warmMs).toBe((5 + 120) * 1000);
     expect(t.pruneMs).toBe((5 + 120 + 120) * 1000);
   });
+
+  test('falls back to the 30s hotSeconds default when hotSeconds is a non-numeric string', () => {
+    const t = resolveSessionTimingMs({ hotSeconds: 'abc' });
+    expect(t.hotMs).toBe(30 * 1000);
+    expect(t.warmMs).toBe((30 + 120) * 1000);
+    expect(t.pruneMs).toBe((30 + 120 + 120) * 1000);
+  });
+
+  test('falls back to the 30s hotSeconds default when hotSeconds is 0', () => {
+    const t = resolveSessionTimingMs({ hotSeconds: 0 });
+    expect(t.hotMs).toBe(30 * 1000);
+  });
+
+  test('falls back to the 30s hotSeconds default when hotSeconds is negative', () => {
+    const t = resolveSessionTimingMs({ hotSeconds: -5 });
+    expect(t.hotMs).toBe(30 * 1000);
+  });
+
+  test('falls back to the 30s hotSeconds default when hotSeconds is a non-integer', () => {
+    const t = resolveSessionTimingMs({ hotSeconds: 1.5 });
+    expect(t.hotMs).toBe(30 * 1000);
+  });
 });
 
 // ─── EVENT_TO_ANIM ────────────────────────────────────────────────────────────
