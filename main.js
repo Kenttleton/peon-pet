@@ -39,7 +39,6 @@ protocol.registerSchemesAsPrivileged([
 ]);
 
 let win;
-let petVisible = true;
 const subAgentWindows = new Map(); // session_id → BrowserWindow
 const dummySessionIds = new Set(); // dev-only: protected from sync cleanup
 const SUB_AGENT_TTL_MS = 10 * 60 * 1000; // 10 min — destroy stale windows if SubagentStop never fired
@@ -62,7 +61,10 @@ let pendingTooltipAnchor = { x: 0, y: 0 };
 
 const wm = new WindowManager();
 wm.on('drag-ended', (key, { x, y }) => {
-  if (key === 'main') cfgMgr.saveWindowState({ windowX: x, windowY: y });
+  if (key === 'main') {
+    cfgMgr.saveWindowState({ windowX: x, windowY: y });
+    refreshDockMenu();
+  }
 });
 
 function ensureTooltipWindow() {
@@ -446,7 +448,6 @@ function createSubAgentWindow(sessionId) {
 
   subAgentWindows.set(sessionId, subWin);
   wm.register(sessionId, subWin, createSubAgentWindowState('main', 'subagent-pet', 20, 0, subW, subH));
-  if (!petVisible) wm.updateState(sessionId, { visible: false });
   repositionSubAgentWindows();
 }
 
@@ -736,41 +737,55 @@ function snapToCorner(corner) {
   const ny = display.workArea.y + y;
   wm.updateState('main', { x: nx, y: ny });
   cfgMgr.saveWindowState({ windowX: nx, windowY: ny });
+  refreshDockMenu();
 }
 
-function buildDockMenu() {
+function buildDockMenu({ devToolsOpen, activeCorner }) {
   return Menu.buildFromTemplate([
-    {
-      label: petVisible ? 'Hide Pet' : 'Show Pet',
-      click() {
-        if (!win || win.isDestroyed()) return;
-        if (petVisible) {
-          wm.emit('hide-all');
-        } else {
-          wm.emit('show-all');
-        }
-        petVisible = !petVisible;
-        app.dock.setMenu(buildDockMenu());
-      },
-    },
+    { label: 'Snap to Corner', submenu: [
+        { label: 'Bottom Left',  enabled: activeCorner !== 'bottom-left',  click() { snapToCorner('bottom-left');  refreshDockMenu(); } },
+        { label: 'Bottom Right', enabled: activeCorner !== 'bottom-right', click() { snapToCorner('bottom-right'); refreshDockMenu(); } },
+        { label: 'Top Left',     enabled: activeCorner !== 'top-left',     click() { snapToCorner('top-left');     refreshDockMenu(); } },
+        { label: 'Top Right',    enabled: activeCorner !== 'top-right',    click() { snapToCorner('top-right');    refreshDockMenu(); } },
+      ] },
     { type: 'separator' },
-    {
-      label: 'Snap to Corner',
-      submenu: [
-        { label: 'Bottom Left',  click() { snapToCorner('bottom-left');  } },
-        { label: 'Bottom Right', click() { snapToCorner('bottom-right'); } },
-        { label: 'Top Left',     click() { snapToCorner('top-left');     } },
-        { label: 'Top Right',    click() { snapToCorner('top-right');    } },
-      ],
-    },
-    { type: 'separator' },
-    {
-      label: 'Quit',
-      click() {
-        app.quit();
-      },
-    },
+    { label: devToolsOpen ? 'Hide Dev Console' : 'Show Dev Console', click() { toggleDevConsole(); } },
   ]);
+}
+
+function getActiveCorner() {
+  if (!win || win.isDestroyed()) return null;
+  const [w, h] = win.getSize();
+  const [curX, curY] = win.getPosition();
+  const display = screen.getDisplayNearestPoint({ x: curX, y: curY });
+  for (const corner of ['bottom-left', 'bottom-right', 'top-left', 'top-right']) {
+    const { x, y } = cornerPosition(corner, display.workArea.width, display.workArea.height, w, h);
+    if (display.workArea.x + x === curX && display.workArea.y + y === curY) return corner;
+  }
+  return null;
+}
+
+function currentDockMenuState() {
+  return {
+    devToolsOpen,
+    activeCorner: getActiveCorner(),
+  };
+}
+
+function refreshDockMenu() {
+  if (process.platform === 'darwin') app.dock.setMenu(buildDockMenu(currentDockMenuState()));
+}
+
+function toggleDevConsole() {
+  if (!win || win.isDestroyed()) return;
+  // win.webContents.closeDevTools() is a no-op once the DevTools UI has
+  // been redirected into an external window via setDevToolsWebContents
+  // (verified empirically — it neither closes the window nor fires
+  // devtools-closed). Closing devtoolsWin itself is what actually detaches
+  // DevTools and fires devtools-closed on win.webContents, same as the
+  // user closing it by hand.
+  if (devToolsOpen) { if (devtoolsWin && !devtoolsWin.isDestroyed()) devtoolsWin.close(); }
+  else openDevToolsWindow();
 }
 
 const { WIN_MARGIN, cornerPosition } = require('./lib/window-position');
@@ -788,7 +803,7 @@ async function applyConfigHotReload() {
   if (packInfo) {
     app.setName(packInfo.displayName);
     if (process.platform === 'darwin') {
-      app.dock.setMenu(buildDockMenu());
+      refreshDockMenu();
       setupDockIcon();
     }
   }
@@ -921,6 +936,12 @@ async function setupDockIcon() {
 }
 
 let devtoolsWin = null;
+// Tracked separately from webContents.isDevToolsOpened(): that query
+// reports false while DevTools is rendered into a redirected BrowserWindow
+// via setDevToolsWebContents (verified empirically — the devtools-opened/
+// devtools-closed events still fire correctly in that configuration, so
+// they're the reliable source of truth here).
+let devToolsOpen = false;
 
 function openDevToolsWindow() {
   devtoolsWin = new BrowserWindow({ width: 900, height: 600, title: 'DevTools' });
@@ -988,6 +1009,12 @@ function createWindow() {
     wm.unregister('devtools');
     if (devtoolsWin && !devtoolsWin.isDestroyed()) devtoolsWin.destroy();
     devtoolsWin = null;
+    devToolsOpen = false;
+    refreshDockMenu();
+  });
+  win.webContents.on('devtools-opened', () => {
+    devToolsOpen = true;
+    refreshDockMenu();
   });
 
   // Clean up sub-agent windows when main window closes
@@ -1112,7 +1139,7 @@ if (!gotLock) {
     loadActiveSubagentLayout();
     createWindow();
     if (process.platform === 'darwin') {
-      app.dock.setMenu(buildDockMenu());
+      refreshDockMenu();
       setupDockIcon();
     }
     watchConfig();
