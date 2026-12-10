@@ -783,9 +783,19 @@ function toggleDevConsole() {
   // (verified empirically — it neither closes the window nor fires
   // devtools-closed). Closing devtoolsWin itself is what actually detaches
   // DevTools and fires devtools-closed on win.webContents, same as the
-  // user closing it by hand.
-  if (devToolsOpen) { if (devtoolsWin && !devtoolsWin.isDestroyed()) devtoolsWin.close(); }
-  else openDevToolsWindow();
+  // user closing it by hand. But devToolsOpen can also become true via a
+  // path that never went through openDevToolsWindow() at all — e.g.
+  // Electron's default "Toggle Developer Tools" menu-bar item/shortcut,
+  // which this app never disables — in which case devtoolsWin stays null
+  // and there is nothing to .close(). closeDevTools() does work for that
+  // undetached path, so fall back to it when devtoolsWin isn't the one
+  // that's actually open.
+  if (devToolsOpen) {
+    if (devtoolsWin && !devtoolsWin.isDestroyed()) devtoolsWin.close();
+    else win.webContents.closeDevTools();
+  } else {
+    openDevToolsWindow();
+  }
 }
 
 const { WIN_MARGIN, cornerPosition } = require('./lib/window-position');
