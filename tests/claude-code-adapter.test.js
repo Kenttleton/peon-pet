@@ -316,6 +316,55 @@ describe('content parsing — startup catch-up emits state.sync (was SessionSeen
   });
 });
 
+describe('content parsing — cwd threaded onto the main session\'s discovery event only', () => {
+  test('a main-session record carrying cwd in the startup-scan chunk produces a state.sync event carrying that cwd', () => {
+    const { adapter, registration } = setup();
+    const events = collect(adapter);
+    registration.onNewContent(
+      sessionFilePath(),
+      lines({ type: 'user', cwd: '/home/me/project', message: { content: [{ type: 'text', text: 'hi' }] } }),
+      { isStartup: true },
+    );
+    const ev = events.find((e) => e.type === 'state.sync');
+    expect(ev).toBeDefined();
+    expect(ev.cwd).toBe('/home/me/project');
+  });
+
+  test('a main-session record carrying cwd in the first live-discovery chunk produces a session.start event carrying that cwd', () => {
+    const { adapter, registration } = setup();
+    const events = collect(adapter);
+    registration.onNewContent(
+      sessionFilePath(SESSION_ID_2),
+      lines({ type: 'user', cwd: '/home/me/other', message: { content: [{ type: 'text', text: 'hi' }] } }),
+      { isStartup: false },
+    );
+    const ev = events.find((e) => e.type === 'session.start');
+    expect(ev).toBeDefined();
+    expect(ev.cwd).toBe('/home/me/other');
+  });
+
+  test('a main-session discovery event with no cwd in its initial chunk omits the cwd field entirely', () => {
+    const { adapter, registration } = setup();
+    const events = collect(adapter);
+    registration.onNewContent(sessionFilePath(), '', { isStartup: true });
+    const ev = events.find((e) => e.type === 'state.sync');
+    expect(ev).toBeDefined();
+    expect(ev).not.toHaveProperty('cwd');
+  });
+
+  test('a background subagent file carrying cwd never gets a cwd field on its own discovery or activity events', () => {
+    const { adapter, registration } = setup();
+    const events = collect(adapter);
+    registration.onNewContent(subagentFilePath('ag-cwd'), line({ cwd: '/should/not/appear' }), { isStartup: false });
+    const started = events.find((e) => e.type === 'subagent.start');
+    const seen = events.find((e) => e.type === 'activity.seen');
+    expect(started).toBeDefined();
+    expect(started).not.toHaveProperty('cwd');
+    expect(seen).toBeDefined();
+    expect(seen).not.toHaveProperty('cwd');
+  });
+});
+
 // ─── Step 2: native-hook mapping ─────────────────────────────────────────────
 
 describe('native hook mapping', () => {
