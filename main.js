@@ -315,6 +315,24 @@ function loadActiveSubagentLayout() {
 
 const tracker = createSessionTracker();
 const sessionCwds = new Map();  // session_id → cwd string
+
+// Main-session tool calls currently in flight (tool.start seen, no tool.end/
+// tool.failed yet), so the heartbeat can keep a session hot for the whole of
+// a long tool call — including a Task/Agent call whose sub-agent is doing
+// the work — instead of letting it go warm mid-call because the main
+// transcript is silent until the tool returns. Hook- and file-sourced tool
+// events carry the same toolUseId, so the two sources dedupe naturally.
+const inFlightMainTools = new Map(); // session_id → Set<toolUseId>
+// session_id → last time ANY event arrived for that session (main or
+// sub-agent scoped). Bounds in-flight keep-alive: a session whose agent died
+// mid-tool-call (so its tool.end never comes) stops being held hot once it
+// has been completely silent for IN_FLIGHT_MAX_SILENCE_MS.
+const lastSessionSignalAt = new Map();
+const IN_FLIGHT_MAX_SILENCE_MS = 10 * 60 * 1000;
+
+function clearInFlightMainTools(sessionId) {
+  inFlightMainTools.delete(sessionId);
+}
 const remoteSessionIds = new Set();
 const remoteLastEvents = new Map();  // session_id → last event string
 const remoteLastTimestamps = new Map();  // session_id → last accepted incoming timestamp (ms)
@@ -527,6 +545,7 @@ function handleActivityEvent(event) {
   if (!isValidSessionId(event.sessionId)) return;
 
   const now = Date.now();
+  lastSessionSignalAt.set(event.sessionId, now);
 
   switch (event.type) {
     case 'session.start': {
@@ -542,31 +561,55 @@ function handleActivityEvent(event) {
       break;
     }
     case 'state.sync':
-      // File existed at startup: register silently, no animation, no dedup
-      tracker.update(event.sessionId, now);
+      // File existed at startup: register silently, no animation, no dedup.
+      // Stamped with when the session was really last active (the adapter
+      // supplies the transcript's mtime), not "now".
+      tracker.update(event.sessionId, event.timestamp || now);
       if (event.cwd) sessionCwds.set(event.sessionId, event.cwd);
       break;
     case 'session.end':
       tracker.remove(event.sessionId);
       sessionCwds.delete(event.sessionId);
+      clearInFlightMainTools(event.sessionId);
+      lastSessionSignalAt.delete(event.sessionId);
       break;
     case 'prompt.submit':
+      // A fresh prompt never carries forward stale in-flight state (e.g.
+      // from an app restart mid-tool-call).
+      clearInFlightMainTools(event.sessionId);
       tracker.update(event.sessionId, now);
       break;
     case 'tool.start':
       if (event.agentId) touchSubagentActivity(event.agentId);
-      else tracker.update(event.sessionId, now);
+      else {
+        if (event.toolUseId) {
+          let set = inFlightMainTools.get(event.sessionId);
+          if (!set) { set = new Set(); inFlightMainTools.set(event.sessionId, set); }
+          set.add(event.toolUseId);
+        }
+        tracker.update(event.sessionId, now);
+      }
       break;
     case 'tool.end':
+    case 'tool.failed':
       // Inverse of tool.start: only the main-session (no-agentId) case needs
       // explicit bookkeeping here — a sub-agent's own aliveness is already
       // covered by its other events (tool.start/activity.seen).
-      if (!event.agentId) tracker.update(event.sessionId, now);
+      if (!event.agentId) {
+        const set = inFlightMainTools.get(event.sessionId);
+        if (set && event.toolUseId) {
+          set.delete(event.toolUseId);
+          if (set.size === 0) inFlightMainTools.delete(event.sessionId);
+        }
+        if (event.type === 'tool.end') tracker.update(event.sessionId, now);
+      }
       break;
     case 'turn.end':
       // sendSessionUpdate's own tick logic would eventually reflect this too,
       // but a turn finishing is itself activity — update explicitly so it
-      // counts right away.
+      // counts right away. Nothing is legitimately still in flight once
+      // the turn is over.
+      clearInFlightMainTools(event.sessionId);
       tracker.update(event.sessionId, now);
       break;
     case 'subagent.start':
@@ -579,8 +622,9 @@ function handleActivityEvent(event) {
       if (event.agentId) touchSubagentActivity(event.agentId);
       else tracker.update(event.sessionId, now);
       break;
-    // 'tool.failed' / 'permission.required' / 'compact.start': animation
-    // only (via EVENT_TO_ANIM below) — no tracker/roster bookkeeping.
+    // 'permission.required' / 'compact.start': animation only (via
+    // EVENT_TO_ANIM below) — no tracker/roster bookkeeping. ('tool.failed'
+    // only clears its in-flight entry above, then animates.)
   }
 
   sendSessionUpdate(now);
@@ -732,9 +776,25 @@ function startPolling() {
     }
     for (const key of staleSubagentKeys) removeKnownSubagent(key);
 
+    // Keep a session hot for as long as it has a main-session tool call
+    // outstanding (the in-flight-tool case the old getActiveSessionIds()
+    // heartbeat used to cover) — bounded by IN_FLIGHT_MAX_SILENCE_MS of
+    // total silence, so a session whose agent died mid-call still cools.
+    for (const [sessionId, toolIds] of inFlightMainTools) {
+      const silentFor = now - (lastSessionSignalAt.get(sessionId) || 0);
+      if (toolIds.size === 0 || silentFor > IN_FLIGHT_MAX_SILENCE_MS) {
+        inFlightMainTools.delete(sessionId);
+        continue;
+      }
+      tracker.update(sessionId, now);
+    }
+
     tracker.tick(now, cfgMgr.getAppConfig());
     for (const id of sessionCwds.keys()) {
       if (!tracker.entries().some(([sid]) => sid === id)) sessionCwds.delete(id);
+    }
+    for (const id of lastSessionSignalAt.keys()) {
+      if (!inFlightMainTools.has(id) && !tracker.entries().some(([sid]) => sid === id)) lastSessionSignalAt.delete(id);
     }
 
     sendSessionUpdate(now);

@@ -38,10 +38,10 @@ function lines(...objs) {
 // for main session files, one for background sub-agent files — see
 // lib/claude-code-adapter.js's constructor comment for why they must stay
 // separate), so this hands back both registrations distinctly.
-function setup() {
+function setup(opts = {}) {
   const fsWatcher = { watch: jest.fn(), unwatch: jest.fn(), start: jest.fn(), stop: jest.fn() };
   const hookListener = { registerAgent: jest.fn(), start: jest.fn(), stop: jest.fn(), port: 0 };
-  const adapter = createClaudeCodeAdapter({ fsWatcher, hookListener });
+  const adapter = createClaudeCodeAdapter({ fsWatcher, hookListener, ...opts });
   const registrations = fsWatcher.watch.mock.calls.map((c) => c[0]);
   const sessionRegistration = registrations.find((r) => !r.glob.includes('subagents'));
   const subagentRegistration = registrations.find((r) => r.glob.includes('subagents'));
@@ -398,7 +398,6 @@ describe('native hook mapping', () => {
     ['SessionEnd', 'session.end'],
     ['UserPromptSubmit', 'prompt.submit'],
     ['Stop', 'turn.end'],
-    ['Notification', 'permission.required'],
     ['PermissionRequest', 'permission.required'],
     ['PreCompact', 'compact.start'],
   ])('%s hook payload emits %s', (hookEventName, commonType) => {
@@ -580,6 +579,266 @@ describe('regression — idle-teardown on a main session file (real fs-activity-
       events.some((e) => e.type === 'tool.start' && e.toolUseId === 'tool-after-idle' && e.sessionId === sessionId),
     ).toBe(true);
   }, 15000);
+});
+
+// ─── Startup staleness filter + state.sync timestamp ─────────────────────
+
+describe('startup catch-up — staleness filter and real mtime', () => {
+  test('both registrations configure a startup age cutoff with the watcher', () => {
+    const { registrations } = setup();
+    for (const reg of registrations) {
+      expect(typeof reg.startupMaxAgeMs).toBe('number');
+      expect(reg.startupMaxAgeMs).toBeGreaterThan(0);
+    }
+  });
+
+  test('state.sync carries the mtimeMs the watcher reported as its timestamp (main session and sub-agent)', () => {
+    const { adapter, sessionRegistration, subagentRegistration } = setup();
+    const events = collect(adapter);
+    sessionRegistration.onNewContent(sessionFilePath(), '', { isStartup: true, mtimeMs: 1234567 });
+    subagentRegistration.onNewContent(subagentFilePath('ag-ts'), '', { isStartup: true, mtimeMs: 7654321 });
+    const syncs = events.filter((e) => e.type === 'state.sync');
+    expect(syncs.find((e) => !e.agentId).timestamp).toBe(1234567);
+    expect(syncs.find((e) => e.agentId === 'ag-ts').timestamp).toBe(7654321);
+  });
+
+  test('a live session.start carries no timestamp (main.js uses "now")', () => {
+    const { adapter, sessionRegistration } = setup();
+    const events = collect(adapter);
+    sessionRegistration.onNewContent(sessionFilePath(), '', { isStartup: false, mtimeMs: 1234567 });
+    expect(events.find((e) => e.type === 'session.start')).not.toHaveProperty('timestamp');
+  });
+
+  test('real watcher: a recent transcript yields state.sync stamped with its real mtime; a stale one is not replayed at all but is still tracked', async () => {
+    const projectsRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'peon-pet-cca-stale-'));
+    const projDir = path.join(projectsRoot, 'proj');
+    fs.mkdirSync(projDir);
+    const recentId = 'dddddddd-1111-2222-3333-444444444444';
+    const staleId = 'eeeeeeee-1111-2222-3333-444444444444';
+    const recentPath = path.join(projDir, `${recentId}.jsonl`);
+    const stalePath = path.join(projDir, `${staleId}.jsonl`);
+    const record = (extra) => JSON.stringify({ type: 'assistant', cwd: '/p', message: { content: [{ type: 'tool_use', id: extra, name: 'Bash', input: {} }] } }) + '\n';
+    fs.writeFileSync(recentPath, record('recent-tool'));
+    fs.writeFileSync(stalePath, record('stale-tool'));
+    const recentTime = new Date(Date.now() - 2 * 60 * 1000); // 2 min ago
+    const staleTime = new Date(Date.now() - 2 * 60 * 60 * 1000); // 2 h ago
+    fs.utimesSync(recentPath, recentTime, recentTime);
+    fs.utimesSync(stalePath, staleTime, staleTime);
+    const recentMtime = fs.statSync(recentPath).mtimeMs;
+
+    const realFsWatcher = createFsActivityWatcher();
+    const hookListener = { registerAgent: jest.fn(), start: jest.fn(), stop: jest.fn(), port: 0 };
+    const adapter = createClaudeCodeAdapter({ fsWatcher: realFsWatcher, hookListener, projectsDir: projectsRoot });
+    const events = collect(adapter);
+    await realFsWatcher.start();
+
+    const syncs = events.filter((e) => e.type === 'state.sync');
+    expect(syncs).toEqual([{ type: 'state.sync', sessionId: recentId, cwd: '/p', timestamp: recentMtime }]);
+    expect(events.some((e) => e.sessionId === staleId)).toBe(false);
+    expect(events.some((e) => e.toolUseId === 'stale-tool')).toBe(false);
+
+    // The stale session is resumed: only the genuinely new content arrives,
+    // announced as a live session.start (not a startup state.sync).
+    fs.appendFileSync(stalePath, record('resumed-tool'));
+    await new Promise((r) => setTimeout(r, 800));
+    await realFsWatcher.stop();
+    const staleEvents = events.filter((e) => e.sessionId === staleId);
+    expect(staleEvents.map((e) => e.type)).toEqual(['session.start', 'tool.start']);
+    expect(staleEvents[1].toolUseId).toBe('resumed-tool');
+  }, 10000);
+});
+
+// ─── subagent.stop is a lasting one-shot per agentId ─────────────────────
+
+describe('correlation — subagent.stop fires exactly once per stop, regardless of repeats', () => {
+  test('repeated idle backstops for the same finished sub-agent emit exactly one subagent.stop', () => {
+    const { adapter, subagentRegistration } = setup();
+    const events = collect(adapter);
+    subagentRegistration.onNewContent(subagentFilePath('ag-r'), line({ x: 1 }), { isStartup: false });
+    subagentRegistration.onIdle(subagentFilePath('ag-r'));
+    subagentRegistration.onIdle(subagentFilePath('ag-r'));
+    subagentRegistration.onIdle(subagentFilePath('ag-r'));
+    expect(events.filter((e) => e.type === 'subagent.stop')).toHaveLength(1);
+    adapter.stop();
+  });
+
+  test('a hook stop followed by several idle backstops (and a late repeat hook) emits exactly one subagent.stop', () => {
+    const { adapter, subagentRegistration, hookHandler } = setup();
+    const events = collect(adapter);
+    hookHandler({ hook_event_name: 'SubagentStop', session_id: SESSION_ID, agent_id: 'ag-h' });
+    subagentRegistration.onIdle(subagentFilePath('ag-h'));
+    subagentRegistration.onIdle(subagentFilePath('ag-h'));
+    hookHandler({ hook_event_name: 'SubagentStop', session_id: SESSION_ID, agent_id: 'ag-h' });
+    expect(events.filter((e) => e.type === 'subagent.stop')).toHaveLength(1);
+  });
+
+  test('a sub-agent that starts again after being stopped is live again, and its next stop is emitted', () => {
+    const { adapter, subagentRegistration, hookHandler } = setup();
+    const events = collect(adapter);
+    subagentRegistration.onNewContent(subagentFilePath('ag-again'), line({ x: 1 }), { isStartup: false });
+    subagentRegistration.onIdle(subagentFilePath('ag-again'));
+    hookHandler({ hook_event_name: 'SubagentStart', session_id: SESSION_ID, agent_id: 'ag-again' });
+    hookHandler({ hook_event_name: 'SubagentStop', session_id: SESSION_ID, agent_id: 'ag-again' });
+    expect(events.filter((e) => e.type === 'subagent.stop')).toHaveLength(2);
+  });
+
+  test('trailing file writes landing just after a hook-sourced stop do not re-announce the sub-agent', () => {
+    const { adapter, subagentRegistration, hookHandler } = setup();
+    subagentRegistration.onNewContent(subagentFilePath('ag-trail'), line({ x: 1 }), { isStartup: false });
+    const events = collect(adapter);
+    hookHandler({ hook_event_name: 'SubagentStop', session_id: SESSION_ID, agent_id: 'ag-trail' });
+    subagentRegistration.onNewContent(subagentFilePath('ag-trail'), line({ x: 2 }), { isStartup: false });
+    subagentRegistration.onIdle(subagentFilePath('ag-trail'));
+    expect(events.map((e) => e.type)).toEqual(['subagent.stop']);
+  });
+
+  test('real watcher: a finished sub-agent file left alone across many idle-timeout periods produces exactly one subagent.stop', async () => {
+    const projectsRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'peon-pet-cca-sub-'));
+    const subDir = path.join(projectsRoot, 'proj', SESSION_ID, 'subagents');
+    fs.mkdirSync(subDir, { recursive: true });
+    const fp = path.join(subDir, 'agent-ag-finished.jsonl');
+
+    const realFsWatcher = createFsActivityWatcher();
+    const hookListener = { registerAgent: jest.fn(), start: jest.fn(), stop: jest.fn(), port: 0 };
+    // 500ms idle timeout (instead of the production 5s) so ~8s spans the
+    // same number of idle -> teardown -> rediscovery cycles (~5, at idle +
+    // the 1s scan interval each) that ~30s would at production values.
+    const adapter = createClaudeCodeAdapter({ fsWatcher: realFsWatcher, hookListener, projectsDir: projectsRoot, idleTimeoutMs: 500 });
+    const events = collect(adapter);
+    await realFsWatcher.start();
+
+    fs.writeFileSync(fp, JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'done' }] } }) + '\n');
+    await new Promise((r) => setTimeout(r, 8000));
+    await realFsWatcher.stop();
+    adapter.stop();
+
+    expect(events.filter((e) => e.type === 'subagent.start' && e.agentId === 'ag-finished')).toHaveLength(1);
+    expect(events.filter((e) => e.type === 'subagent.stop' && e.agentId === 'ag-finished')).toHaveLength(1);
+  }, 15000);
+});
+
+// ─── Idle backstop is in-flight-tool aware ───────────────────────────────
+
+describe('idle backstop — a sub-agent with an outstanding tool call is busy, not finished', () => {
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  test('hook-sourced in-flight tool: no backstop stop while outstanding; stop follows once it completes', async () => {
+    const { adapter, subagentRegistration, hookHandler } = setup({ idleTimeoutMs: 100 });
+    const events = collect(adapter);
+    subagentRegistration.onNewContent(subagentFilePath('ag-busy'), line({ x: 1 }), { isStartup: false });
+    hookHandler({ hook_event_name: 'PreToolUse', session_id: SESSION_ID, agent_id: 'ag-busy', tool_use_id: 'tu-long' });
+    subagentRegistration.onIdle(subagentFilePath('ag-busy'));
+    await wait(350);
+    expect(events.some((e) => e.type === 'subagent.stop')).toBe(false);
+
+    hookHandler({ hook_event_name: 'PostToolUse', session_id: SESSION_ID, agent_id: 'ag-busy', tool_use_id: 'tu-long' });
+    await wait(250);
+    expect(events.filter((e) => e.type === 'subagent.stop' && e.agentId === 'ag-busy')).toHaveLength(1);
+    adapter.stop();
+  });
+
+  test('file-sourced in-flight tool (sub-agent transcript tool_use with no tool_result yet) also defers the backstop', async () => {
+    const { adapter, subagentRegistration } = setup({ idleTimeoutMs: 100 });
+    const events = collect(adapter);
+    subagentRegistration.onNewContent(
+      subagentFilePath('ag-file-busy'),
+      line({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'tu-f', name: 'Bash', input: {} }] } }),
+      { isStartup: false },
+    );
+    subagentRegistration.onIdle(subagentFilePath('ag-file-busy'));
+    await wait(300);
+    expect(events.some((e) => e.type === 'subagent.stop')).toBe(false);
+
+    subagentRegistration.onNewContent(
+      subagentFilePath('ag-file-busy'),
+      line({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'tu-f' }] } }),
+      { isStartup: false },
+    );
+    subagentRegistration.onIdle(subagentFilePath('ag-file-busy'));
+    expect(events.filter((e) => e.type === 'subagent.stop')).toHaveLength(1);
+    adapter.stop();
+  });
+
+  test('a tool that never completes still resolves to a backstop stop after the hard upper bound', async () => {
+    const { adapter, subagentRegistration, hookHandler } = setup({ idleTimeoutMs: 100, subagentMaxBusyMs: 400 });
+    const events = collect(adapter);
+    subagentRegistration.onNewContent(subagentFilePath('ag-killed'), line({ x: 1 }), { isStartup: false });
+    hookHandler({ hook_event_name: 'PreToolUse', session_id: SESSION_ID, agent_id: 'ag-killed', tool_use_id: 'tu-forever' });
+    subagentRegistration.onIdle(subagentFilePath('ag-killed'));
+    await wait(200);
+    expect(events.some((e) => e.type === 'subagent.stop')).toBe(false);
+    await wait(500);
+    expect(events.filter((e) => e.type === 'subagent.stop' && e.agentId === 'ag-killed')).toHaveLength(1);
+    adapter.stop();
+  });
+});
+
+// ─── Cross-source dedupe for one-shot events ─────────────────────────────
+
+describe('correlation — one-shot events reported by both hook and file fire once', () => {
+  const turnDuration = line({ type: 'system', subtype: 'turn_duration' });
+  const failedResult = (id) => line({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, is_error: true }] } });
+
+  test('Stop hook + transcript turn_duration for the same turn produce one turn.end (either order)', () => {
+    const a = setup();
+    const eventsA = collect(a.adapter);
+    a.hookHandler({ hook_event_name: 'Stop', session_id: SESSION_ID });
+    a.sessionRegistration.onNewContent(sessionFilePath(), turnDuration, { isStartup: false });
+    expect(eventsA.filter((e) => e.type === 'turn.end')).toHaveLength(1);
+
+    const b = setup();
+    const eventsB = collect(b.adapter);
+    b.sessionRegistration.onNewContent(sessionFilePath(), turnDuration, { isStartup: false });
+    b.hookHandler({ hook_event_name: 'Stop', session_id: SESSION_ID });
+    expect(eventsB.filter((e) => e.type === 'turn.end')).toHaveLength(1);
+  });
+
+  test('two genuinely separate turns from the same source are both reported', () => {
+    const { adapter, sessionRegistration, hookHandler } = setup();
+    const events = collect(adapter);
+    sessionRegistration.onNewContent(sessionFilePath(), turnDuration, { isStartup: false });
+    sessionRegistration.onNewContent(sessionFilePath(), turnDuration, { isStartup: false });
+    hookHandler({ hook_event_name: 'Stop', session_id: SESSION_ID_2 });
+    hookHandler({ hook_event_name: 'Stop', session_id: SESSION_ID_2 });
+    expect(events.filter((e) => e.type === 'turn.end' && e.sessionId === SESSION_ID)).toHaveLength(2);
+    expect(events.filter((e) => e.type === 'turn.end' && e.sessionId === SESSION_ID_2)).toHaveLength(2);
+  });
+
+  test('PostToolUseFailure hook + transcript is_error for the same toolUseId produce one tool.failed (either order)', () => {
+    const { adapter, sessionRegistration, hookHandler } = setup();
+    const events = collect(adapter);
+    hookHandler({ hook_event_name: 'PostToolUseFailure', session_id: SESSION_ID, tool_use_id: 'tf-1' });
+    sessionRegistration.onNewContent(sessionFilePath(), failedResult('tf-1'), { isStartup: false });
+    sessionRegistration.onNewContent(sessionFilePath(), failedResult('tf-2'), { isStartup: false });
+    hookHandler({ hook_event_name: 'PostToolUseFailure', session_id: SESSION_ID, tool_use_id: 'tf-2' });
+    sessionRegistration.onNewContent(sessionFilePath(), failedResult('tf-3'), { isStartup: false });
+    const failed = events.filter((e) => e.type === 'tool.failed').map((e) => e.toolUseId);
+    expect(failed).toEqual(['tf-1', 'tf-2', 'tf-3']);
+  });
+});
+
+describe('native hook mapping — Notification', () => {
+  test('a permission_prompt Notification emits permission.required', () => {
+    const { adapter, hookHandler } = setup();
+    const events = collect(adapter);
+    hookHandler({ hook_event_name: 'Notification', session_id: SESSION_ID, notification_type: 'permission_prompt', message: 'Claude needs your permission' });
+    expect(events).toEqual([{ type: 'permission.required', sessionId: SESSION_ID }]);
+  });
+
+  test.each(['idle_prompt', 'auth_success', 'elicitation_dialog', undefined])('a %s Notification emits nothing', (notificationType) => {
+    const { adapter, hookHandler } = setup();
+    const events = collect(adapter);
+    hookHandler({ hook_event_name: 'Notification', session_id: SESSION_ID, notification_type: notificationType });
+    expect(events).toEqual([]);
+  });
+
+  test('a PermissionRequest followed by its permission_prompt Notification produces one permission.required', () => {
+    const { adapter, hookHandler } = setup();
+    const events = collect(adapter);
+    hookHandler({ hook_event_name: 'PermissionRequest', session_id: SESSION_ID, tool_name: 'Bash' });
+    hookHandler({ hook_event_name: 'Notification', session_id: SESSION_ID, notification_type: 'permission_prompt' });
+    expect(events.filter((e) => e.type === 'permission.required')).toHaveLength(1);
+  });
 });
 
 // ─── Every emitted event conforms to the common vocabulary's shape ─────────

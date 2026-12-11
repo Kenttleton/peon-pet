@@ -7,6 +7,10 @@ describe('isValidEvent', () => {
   test('accepts an event with agentId and toolUseId', () => {
     expect(isValidEvent({ type: 'tool.start', sessionId: 'abc', agentId: 'agent-1', toolUseId: 'tool-1' })).toBe(true);
   });
+  test('accepts a numeric timestamp and rejects a non-numeric one', () => {
+    expect(isValidEvent({ type: 'state.sync', sessionId: 'abc', timestamp: 1700000000000 })).toBe(true);
+    expect(isValidEvent({ type: 'state.sync', sessionId: 'abc', timestamp: 'yesterday' })).toBe(false);
+  });
   test('rejects an unknown type', () => {
     expect(isValidEvent({ type: 'not.a.real.event', sessionId: 'abc' })).toBe(false);
   });
