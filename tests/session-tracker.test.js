@@ -312,6 +312,7 @@ describe('rankSessionStates', () => {
 // ─── EVENT_TO_ANIM ────────────────────────────────────────────────────────────
 
 describe('EVENT_TO_ANIM', () => {
+  // Common vocabulary (local events, via main.js's handleActivityEvent)
   test('session.start maps to waking', () => {
     expect(EVENT_TO_ANIM['session.start']).toBe('waking');
   });
@@ -334,6 +335,32 @@ describe('EVENT_TO_ANIM', () => {
 
   test('compact.start maps to alarmed', () => {
     expect(EVENT_TO_ANIM['compact.start']).toBe('alarmed');
+  });
+
+  // Claude-Code-native names (remote events, via peon-ping's relay, which
+  // still passes through raw unconverted hook event names)
+  test('SessionStart maps to waking', () => {
+    expect(EVENT_TO_ANIM['SessionStart']).toBe('waking');
+  });
+
+  test('Stop maps to celebrate', () => {
+    expect(EVENT_TO_ANIM['Stop']).toBe('celebrate');
+  });
+
+  test('UserPromptSubmit maps to typing', () => {
+    expect(EVENT_TO_ANIM['UserPromptSubmit']).toBe('typing');
+  });
+
+  test('PermissionRequest maps to alarmed', () => {
+    expect(EVENT_TO_ANIM['PermissionRequest']).toBe('alarmed');
+  });
+
+  test('PostToolUseFailure maps to annoyed', () => {
+    expect(EVENT_TO_ANIM['PostToolUseFailure']).toBe('annoyed');
+  });
+
+  test('PreCompact maps to alarmed', () => {
+    expect(EVENT_TO_ANIM['PreCompact']).toBe('alarmed');
   });
 
   test('unknown event returns undefined', () => {

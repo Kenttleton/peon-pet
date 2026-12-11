@@ -678,23 +678,21 @@ async function startActivityWatchers() {
 function startPolling() {
   const remoteUrl = cfgMgr.getAppConfig().remoteUrl;
 
-  // Reset to a clean slate on every call — this runs on every renderer
-  // load (first boot and any later DevTools reload alike), not just once,
-  // so a reload never shows stale/duplicate dots left over from a
-  // previous load. Settings (pack/scale/border/etc, via cfgMgr) are
-  // untouched here — only session tracking resets. The activity watchers
-  // themselves (fsWatcher/hookListener/claudeAdapter) are NOT restarted
-  // here — see startActivityWatchers — but real activity (a new prompt,
-  // tool call, etc.) repopulates tracker state within moments, the same
-  // "picks up current state and updates in-time" behavior a full app
-  // restart already has.
+  // This runs on every renderer load (first boot and any later DevTools
+  // reload alike), not just once — but unlike the old JsonlWatcher-based
+  // version, it must NOT clear tracker/sessionCwds/the remote-tracking
+  // maps here. Those clears used to be safe because a brand-new
+  // JsonlWatcher was reconstructed right alongside them and immediately
+  // redid a full startup scan, repopulating everything within moments.
+  // fsWatcher/hookListener/claudeAdapter are now process-lifetime
+  // singletons (see startActivityWatchers) — their one-time startup scan
+  // already happened once at app boot and never fires again — so clearing
+  // this state on a same-process reload would wipe every current
+  // session's dot with nothing left to rebuild it until that session's
+  // *next* real activity. Only the heartbeat/remote-sync intervals get
+  // reset here; session-tracking state is left untouched.
   if (heartbeatInterval) clearInterval(heartbeatInterval);
   if (remoteInterval) clearInterval(remoteInterval);
-  tracker.clear();
-  sessionCwds.clear();
-  remoteSessionIds.clear();
-  remoteLastEvents.clear();
-  remoteLastTimestamps.clear();
   sendSessionUpdate(Date.now());
 
   // Heartbeat: advance each session's hot/warm/cold phase (a single tick
