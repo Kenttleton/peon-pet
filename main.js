@@ -1241,13 +1241,27 @@ if (!gotLock) {
     }
     app.setName(packInfo.displayName);
 
+    // Must run before startActivityWatchers(): fsWatcher.start()'s
+    // synchronous startup scan can replay an existing sub-agent .jsonl
+    // file (these persist on disk indefinitely, so any user who's ever
+    // run a sub-agent has one) or main-session agent_progress history
+    // immediately, synchronously reaching touchSubagentActivity ->
+    // effectiveSubagentCap() -> activeSubagentLayout.slots.length before
+    // this function returns. activeSubagentLayout is null until
+    // loadActiveSubagentLayout() runs, so calling it after
+    // startActivityWatchers() would throw a TypeError partway through
+    // that scan — silently (the try/catch below only logs), aborting the
+    // scan before scanInterval is assigned (no further re-scans for the
+    // rest of this run) and before hookListener.start() / the port-file
+    // write ever execute.
+    loadActiveSubagentLayout();
+
     try {
       await startActivityWatchers();
     } catch (err) {
       log.error('Failed to start activity watchers', { error: err.message });
     }
 
-    loadActiveSubagentLayout();
     createWindow();
     if (process.platform === 'darwin') {
       refreshDockMenu();
