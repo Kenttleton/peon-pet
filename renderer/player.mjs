@@ -470,6 +470,28 @@ const DOT_SIZE_BASE = 12;
 const DOT_GAP_BASE = 6;
 const DOT_TOP_PADDING_BASE = 12;
 const DOT_REFERENCE_WIDTH = 200; // window width these base constants were tuned for
+const DOT_OUTLINE_DEFAULT_WIDTH = 1.5;
+
+/**
+ * Normalizes a pack's `dot_colors.<state>` value into one shape. A bare
+ * string is the backward-compatible shorthand for a fill color with no
+ * outline. An object `{ color, outline? }` may add an outline whose width
+ * defaults to DOT_OUTLINE_DEFAULT_WIDTH when omitted.
+ *
+ * @param {string | {color: string, outline?: {color: string, width?: number}}} value
+ * @returns {{color: string, outline: {color: string, width: number} | null}}
+ */
+export function normalizeDotStateColor(value) {
+  if (typeof value === 'string') {
+    return { color: value, outline: null };
+  }
+  return {
+    color: value.color,
+    outline: value.outline
+      ? { color: value.outline.color, width: value.outline.width ?? DOT_OUTLINE_DEFAULT_WIDTH }
+      : null,
+  };
+}
 
 /**
  * Lays out up to MAX_DOTS session dots in CANVAS-PIXEL space (origin

@@ -14,6 +14,7 @@ import {
   hitTestDot,
   buildTooltipHtml,
   createPixiTextureLoader,
+  normalizeDotStateColor,
 } from '../renderer/player.mjs';
 
 describe('advanceFrames', () => {
@@ -599,6 +600,26 @@ describe('createPlayer', () => {
       await expect(player.initScene(makeConfig())).resolves.not.toThrow();
       await expect(player.playAnim('typing')).resolves.not.toThrow();
     });
+  });
+});
+
+describe('normalizeDotStateColor', () => {
+  test('a bare string becomes { color, outline: null }', () => {
+    expect(normalizeDotStateColor('rgba(68,255,68,1.0)')).toEqual({ color: 'rgba(68,255,68,1.0)', outline: null });
+  });
+
+  test('an object with only color becomes { color, outline: null }', () => {
+    expect(normalizeDotStateColor({ color: '#333333' })).toEqual({ color: '#333333', outline: null });
+  });
+
+  test('an object with an outline missing width defaults width to 1.5', () => {
+    expect(normalizeDotStateColor({ color: 'rgba(0,0,0,0)', outline: { color: 'rgba(140,132,120,0.9)' } }))
+      .toEqual({ color: 'rgba(0,0,0,0)', outline: { color: 'rgba(140,132,120,0.9)', width: 1.5 } });
+  });
+
+  test('an object with an outline specifying width keeps that width', () => {
+    expect(normalizeDotStateColor({ color: '#fff', outline: { color: '#000', width: 3 } }))
+      .toEqual({ color: '#fff', outline: { color: '#000', width: 3 } });
   });
 });
 
