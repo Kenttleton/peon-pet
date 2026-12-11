@@ -60,7 +60,11 @@ const DOT_COLOR_DEFAULTS = Object.freeze({
   warm: 'rgba(68, 255, 68, 0.25)',
   off: 'rgba(51, 51, 51, 1.0)',
 });
-let dotColors = { ...DOT_COLOR_DEFAULTS };
+let dotColors = {
+  hot: normalizeDotStateColor(DOT_COLOR_DEFAULTS.hot),
+  warm: normalizeDotStateColor(DOT_COLOR_DEFAULTS.warm),
+  off: normalizeDotStateColor(DOT_COLOR_DEFAULTS.off),
+};
 let currentWinWidth = 200;
 let currentWinHeight = 200;
 let currentScale = 1;
@@ -219,7 +223,11 @@ function handlePointerMove(e) {
   const sessions = player.getCurrentSessions();
   const layout = computeDotLayout(sessions, currentWinWidth);
   const hitIndex = hitTestDot(e.offsetX, e.offsetY, layout, currentWinWidth);
-  const html = buildTooltipHtml(sessions, hitIndex, { hot: dotColors.hot.color, warm: dotColors.warm.color, off: dotColors.off.color });
+  const html = buildTooltipHtml(sessions, hitIndex, {
+    hot: dotColors.hot.outline?.color ?? dotColors.hot.color,
+    warm: dotColors.warm.outline?.color ?? dotColors.warm.color,
+    off: dotColors.off.outline?.color ?? dotColors.off.color,
+  });
   // e.screenX/screenY are the cursor's absolute screen position — the
   // tooltip window is positioned by main.js, independent of this window's
   // own bounds, so there's no window-relative math needed here at all.

@@ -182,7 +182,9 @@ Each of `hot`, `warm`, and `off` may instead be an object, to give that state's 
 { "color": "<css color>", "outline": { "color": "<css color>", "width": 1.5 } }
 ```
 
-`color` is required and behaves exactly as the bare-string form above. `outline` is optional; when present, its `color` is required and its `width` is optional, in display pixels, defaulting to `1.5` when omitted. The outline is per-key — setting an outline on `off` does not apply one to `hot` or `warm`, and each state's outline (color and width) is independent of the others.
+`color` is required and behaves exactly as the bare-string form above. `outline` is optional; when present, its `color` is required and its `width` is optional, defaulting to `1.5` when omitted. `width` is expressed in the same reference-size units as the dot's own base radius — tuned for a 200px-wide window, like the dot itself — and scales proportionally with the pet's actual on-screen size, not a fixed pixel count. The outline is drawn outside the fill circle, not centered on its edge, so a pack's outline width adds to the dot's visual footprint rather than overlapping it; two adjacent dots with large outlines could visually crowd each other. The outline is per-key — setting an outline on `off` does not apply one to `hot` or `warm`, and each state's outline (color and width) is independent of the others.
+
+The hover tooltip's status-text color (e.g. the word "cold" shown for an `off` dot) uses that state's `outline.color` when present, falling back to `color` otherwise — so a state with a fully transparent fill and an opaque outline still renders legible tooltip text.
 
 A fully transparent fill `color` (`"rgba(0, 0, 0, 0)"`) combined with an `outline` renders a ring with no visible center — this is how a pack makes a state's dot an outline-only indicator, for example a "ring only" cold/off state that still shows against any desktop background:
 
