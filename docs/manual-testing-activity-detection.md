@@ -212,6 +212,29 @@ pass/fail and note your Claude Code version: `claude --version`.
   its file goes quiet. In any case the window must be gone within 10
   minutes (`SUB_AGENT_TTL_MS`).
 
+- [ ] **C4. The main session stays hot (and its dot never disappears)
+  while its background sub-agent is still working.** *Do:* dispatch a
+  background sub-agent (the `Agent` tool — not `Task`, which blocks the
+  main turn and is a different, already-covered path) that takes several
+  minutes, e.g. one running a `sleep 180` Bash command. Watch the main
+  dot, not just the sub-agent window. *Expect:* the main dot stays hot the
+  whole time the sub-agent is working, and never fades to warm/cold or
+  disappears, even though the main session's own turn ends almost
+  immediately (the `Agent` tool's dispatch call returns right away — it's
+  fire-and-forget). This was a confirmed bug: the main session's own
+  `tool_use`/`tool_result` pair for the dispatch completes in under a
+  second, so nothing kept the main session's dot alive for the sub-agent's
+  actual, much longer run — every subsequent signal was tagged with the
+  sub-agent's own `agentId` and only ever touched the sub-agent's own
+  roster entry, never the parent session's. Confirmed against a real
+  transcript: a `turn_duration` record (→ `turn.end`) fires with
+  `pendingBackgroundAgentCount: 1` while the background agent is still
+  running — the main turn genuinely, correctly ends; the fix is that the
+  main session now stays hot anyway, for as long as that sub-agent is
+  still in `knownSubagents` (same roster + TTL used for its own window).
+  If this regresses, check `subagentParentSession` and the heartbeat loop
+  right after the stale-sub-agent sweep in `main.js`.
+
 ### D. Hook installation
 
 - [ ] **D1. Install leaves other tools' entries alone.** *Setup:* a settings
@@ -303,6 +326,7 @@ the stated bound.
 | Two celebrates, or two alarmeds, per occurrence (B3, B4) | `lib/claude-code-adapter.js` | `_passesCrossSourceDedupe`, its windows, and the `_onHookEvent` permission/turn.end branches |
 | Alarmed while idle (B5) | `lib/claude-code-adapter.js` | `_onHookEvent`'s `notification_type` filter |
 | Sub-agent window respawns after finishing, or never despawns (C1, C3) | `lib/claude-code-adapter.js`, then `main.js` | `_subagentStatus` / `STOP_GRACE_MS`, `_checkSubagentIdle`; `removeKnownSubagent` and the TTL sweep in `main.js` |
+| Main dot cools or disappears while its own sub-agent is still working (C4) | `main.js` | `subagentParentSession` and the keep-alive loop over `knownSubagents.keys()` in the heartbeat, right after the stale-sub-agent sweep |
 | Sub-agent window flickers during a long tool (C2) | `lib/claude-code-adapter.js` | `_subagentInFlight` (fed from both hooks and `_trackSubagentToolsFromText`) and `_checkSubagentIdle`'s busy re-check |
 | Install duplicates, reorders or removes other entries (D1 to D3) | `lib/hook-installer.js` | `installHooks` / `uninstallHooks` (exact-`command` matching); `lib/cli/hooks.js` for the CLI wiring |
 | Hooks installed but no hook-driven animations (D4) | `bin/peon-pet-claude-hook.js`, `lib/hook-listener.js` | the port file (`activity-hook-port.json` in the app's userData dir, written by `main.js` at startup); run `/hooks` in Claude Code; the hook script exits 0 silently on any failure |

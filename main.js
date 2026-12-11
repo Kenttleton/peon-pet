@@ -49,6 +49,32 @@ const SUB_AGENT_TTL_MS = 10 * 60 * 1000; // 10 min — destroy stale windows if 
 // history) even while it has no window; only a real SubagentStop removes
 // it (see removeKnownSubagent).
 const knownSubagents = new Map(); // parentToolId → { lastActivity: number }
+// agentId → the main sessionId it belongs to. Lets the heartbeat below keep
+// a main session hot for as long as ITS OWN sub-agent is doing real work —
+// not just for an in-flight tool call in the main session's own turn
+// (inFlightMainTools, above). This closes the gap inFlightMainTools alone
+// doesn't cover: the background `Agent` tool's own tool_use/tool_result
+// pair completes almost instantly (it's a fire-and-forget dispatch, not a
+// blocking call like `Task`), so inFlightMainTools never holds the session
+// open for the actual duration of the background sub-agent's work —
+// everything after that point arrives tagged with agentId and, before this
+// fix, only ever touched touchSubagentActivity, never the parent session's
+// own tracker entry, even though every such event also carries the parent
+// sessionId. Confirmed against a real transcript: a `turn_duration` system
+// record (→ turn.end) fires with `pendingBackgroundAgentCount: 1` while a
+// background Agent dispatch is still running — the parent session's own
+// turn genuinely ends; only this map keeps its dot alive afterward.
+// Deliberately piggybacks on knownSubagents' own TTL-based liveness (same
+// SUB_AGENT_TTL_MS bound used for sub-agent window despawn) rather than
+// tracking a parallel staleness window — if sub-agent windows are disabled
+// entirely (effectiveSubagentCap() === 0, so touchSubagentActivity never
+// populates knownSubagents), this keep-alive doesn't apply either; that's
+// an accepted, narrow limitation, not a separate bug. Likewise, 'session.end'
+// doesn't proactively tear down a sub-agent whose parent session just ended
+// — bounded by the same TTL, and ending a session's own process in practice
+// tends to end its spawned sub-agents too, so this is accepted as another
+// narrow, self-healing edge rather than extra bookkeeping.
+const subagentParentSession = new Map();
 let activeSubagentLayout = null; // loaded layout object, set by loadActiveSubagentLayout()
 
 // A second, always-on-top window for the tooltip — an OS window is a hard
@@ -524,6 +550,7 @@ function touchSubagentActivity(parentToolId, at = Date.now()) {
 // must keep its activity history; see reconcileSubagentRoster below).
 function removeKnownSubagent(parentToolId) {
   knownSubagents.delete(parentToolId);
+  subagentParentSession.delete(parentToolId);
   destroySubAgentWindow(parentToolId);
   reconcileSubagentRoster();
 }
@@ -600,8 +627,10 @@ function handleActivityEvent(event) {
       markSessionActive(event.sessionId, at);
       break;
     case 'tool.start':
-      if (event.agentId) touchSubagentActivity(event.agentId, at);
-      else {
+      if (event.agentId) {
+        subagentParentSession.set(event.agentId, event.sessionId);
+        touchSubagentActivity(event.agentId, at);
+      } else {
         if (event.toolUseId) {
           let set = inFlightMainTools.get(event.sessionId);
           if (!set) { set = new Set(); inFlightMainTools.set(event.sessionId, set); }
@@ -633,14 +662,17 @@ function handleActivityEvent(event) {
       markSessionActive(event.sessionId, at);
       break;
     case 'subagent.start':
+      subagentParentSession.set(event.agentId, event.sessionId);
       touchSubagentActivity(event.agentId, at);
       break;
     case 'subagent.stop':
       removeKnownSubagent(event.agentId);
       break;
     case 'activity.seen':
-      if (event.agentId) touchSubagentActivity(event.agentId, at);
-      else markSessionActive(event.sessionId, at);
+      if (event.agentId) {
+        subagentParentSession.set(event.agentId, event.sessionId);
+        touchSubagentActivity(event.agentId, at);
+      } else markSessionActive(event.sessionId, at);
       break;
     // 'permission.required' / 'compact.start': animation only (via
     // EVENT_TO_ANIM below) — no tracker/roster bookkeeping. ('tool.failed'
@@ -795,6 +827,20 @@ function startPolling() {
       if (now - entry.lastActivity > SUB_AGENT_TTL_MS) staleSubagentKeys.push(key);
     }
     for (const key of staleSubagentKeys) removeKnownSubagent(key);
+
+    // Keep a main session hot for as long as it has a sub-agent still in
+    // knownSubagents (the stale sweep above already pruned anything whose
+    // SUB_AGENT_TTL_MS expired) — e.g. a background `Agent` dispatch whose
+    // own tool_use/tool_result pair already completed, so inFlightMainTools
+    // below never holds it. subagentParentSession maps the sub-agent's
+    // agentId back to the main session it belongs to; if sub-agent windows
+    // are disabled (effectiveSubagentCap() === 0), knownSubagents is never
+    // populated and this loop simply has nothing to do, same as it always
+    // did.
+    for (const agentId of knownSubagents.keys()) {
+      const parentSessionId = subagentParentSession.get(agentId);
+      if (parentSessionId) tracker.update(parentSessionId, now);
+    }
 
     // Keep a session hot for as long as it has a main-session tool call
     // outstanding (the in-flight-tool case the old getActiveSessionIds()
