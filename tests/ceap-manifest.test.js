@@ -309,6 +309,46 @@ describe('validateManifest', () => {
     const m = validManifest({ dot_colors: { hot: '' } });
     expect(validateManifest(m).some(e => e.includes('dot_colors.hot'))).toBe(true);
   });
+
+  test('accepts dot_colors object value with color and no outline', () => {
+    const m = validManifest({ dot_colors: { off: { color: 'rgba(0,0,0,0)' } } });
+    expect(validateManifest(m).some(e => e.includes('dot_colors'))).toBe(false);
+  });
+
+  test('accepts dot_colors object value with an outline including width', () => {
+    const m = validManifest({ dot_colors: { off: { color: 'rgba(0,0,0,0)', outline: { color: 'rgba(140,132,120,0.9)', width: 2 } } } });
+    expect(validateManifest(m).some(e => e.includes('dot_colors'))).toBe(false);
+  });
+
+  test('accepts dot_colors object value with an outline omitting width', () => {
+    const m = validManifest({ dot_colors: { off: { color: 'rgba(0,0,0,0)', outline: { color: 'rgba(140,132,120,0.9)' } } } });
+    expect(validateManifest(m).some(e => e.includes('dot_colors'))).toBe(false);
+  });
+
+  test('rejects dot_colors object value missing color', () => {
+    const m = validManifest({ dot_colors: { hot: { outline: { color: '#000' } } } });
+    expect(validateManifest(m).some(e => e.includes('dot_colors.hot.color'))).toBe(true);
+  });
+
+  test('rejects dot_colors object value with non-string color', () => {
+    const m = validManifest({ dot_colors: { hot: { color: 5 } } });
+    expect(validateManifest(m).some(e => e.includes('dot_colors.hot.color'))).toBe(true);
+  });
+
+  test('rejects dot_colors outline that is not an object', () => {
+    const m = validManifest({ dot_colors: { hot: { color: '#fff', outline: 'gray' } } });
+    expect(validateManifest(m).some(e => e.includes('dot_colors.hot.outline'))).toBe(true);
+  });
+
+  test('rejects dot_colors outline with non-string color', () => {
+    const m = validManifest({ dot_colors: { hot: { color: '#fff', outline: { color: 5 } } } });
+    expect(validateManifest(m).some(e => e.includes('dot_colors.hot.outline.color'))).toBe(true);
+  });
+
+  test.each([0, -1])('rejects dot_colors outline with non-positive width (%d)', (width) => {
+    const m = validManifest({ dot_colors: { hot: { color: '#fff', outline: { color: '#000', width } } } });
+    expect(validateManifest(m).some(e => e.includes('dot_colors.hot.outline.width'))).toBe(true);
+  });
 });
 
 describe('resolvePack', () => {
@@ -517,6 +557,13 @@ describe('resolvePack', () => {
     const active = makeActive({ dot_colors: { hot: '#ff0000', warm: 'rgba(255,0,0,0.3)' } });
     const { dotColors } = resolvePack(active, activeDir, makeDefault(), defaultDir);
     expect(dotColors).toEqual({ hot: '#ff0000', warm: 'rgba(255,0,0,0.3)' });
+  });
+
+  test('dotColors forwards object-shaped values (including outline) from active manifest unchanged', () => {
+    const dotColorsIn = { off: { color: 'rgba(0,0,0,0)', outline: { color: 'rgba(140,132,120,0.9)', width: 2 } } };
+    const active = makeActive({ dot_colors: dotColorsIn });
+    const { dotColors } = resolvePack(active, activeDir, makeDefault(), defaultDir);
+    expect(dotColors).toEqual(dotColorsIn);
   });
 
   test('dotColors is undefined when manifest omits dot_colors', () => {
