@@ -1,10 +1,14 @@
 const http = require('http');
 const { createHookListener } = require('../lib/hook-listener');
 
+// Every request uses `agent: false` — a fresh connection per request — so a
+// request can never be sent on a pooled keep-alive socket the server has
+// just torn down (e.g. after rejecting an oversized body), which used to
+// surface intermittently as a client-side `write EPIPE`.
 function postJson(port, body) {
   return new Promise((resolve, reject) => {
     const data = JSON.stringify(body);
-    const req = http.request({ host: '127.0.0.1', port, path: '/event', method: 'POST', headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data) } },
+    const req = http.request({ host: '127.0.0.1', port, path: '/event', method: 'POST', agent: false, headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data) } },
       (res) => { let chunks = ''; res.on('data', c => chunks += c); res.on('end', () => resolve({ status: res.statusCode, body: chunks })); });
     req.on('error', reject);
     req.write(data);
@@ -19,7 +23,7 @@ function postJson(port, body) {
 // 'error' event) is an acceptable outcome here, not a test failure.
 function postRaw(port, rawBody) {
   return new Promise((resolve) => {
-    const req = http.request({ host: '127.0.0.1', port, path: '/event', method: 'POST', headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(rawBody) } },
+    const req = http.request({ host: '127.0.0.1', port, path: '/event', method: 'POST', agent: false, headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(rawBody) } },
       (res) => { let chunks = ''; res.on('data', c => chunks += c); res.on('end', () => resolve({ status: res.statusCode, body: chunks })); });
     req.on('error', () => resolve({ status: null, body: '' }));
     try {
