@@ -7,7 +7,7 @@
   "dot_colors": {
     "hot":  "rgba(210, 160, 60, 1.0)",
     "warm": "rgba(210, 160, 60, 0.25)",
-    "off":  "rgba(40, 40, 40, 1.0)"
+    "off":  { "color": "rgba(0,0,0,0)", "outline": { "color": "rgba(140,132,120,0.9)" } }
   },
   "categories": {
     "sleeping": [

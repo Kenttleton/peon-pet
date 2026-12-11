@@ -156,7 +156,7 @@ A user MAY override the pack's value via a `cornerRadius` config field (a non-ne
 
 | Field | Type | Default | Description |
 |---|---|---|---|
-| `dot_colors` | object | see below | Per-state colors for the session dots displayed beneath the pet. Each value is any valid CSS color string. |
+| `dot_colors` | object | see below | Per-state colors for the session dots displayed beneath the pet. Each value is either a bare CSS color string, or an object with an optional outline. |
 
 Session dots have three states. A pack may override any subset of them:
 
@@ -175,6 +175,24 @@ Session dots have three states. A pack may override any subset of them:
 ```
 
 Values accept any CSS color format: hex (`#ff69b4`), `rgb(...)`, `rgba(...)`, or named colors (`hotpink`). The alpha component of `rgba(...)` is applied on top of the dot's existing soft-edge geometry transparency — a `warm` dot that is simply a lower-alpha version of `hot` is the recommended approach for color consistency across states. A fully transparent value (`rgba(..., 0)`) hides dots for that state. All three keys are optional; missing keys fall back to their defaults.
+
+Each of `hot`, `warm`, and `off` may instead be an object, to give that state's dot an outline:
+
+```json
+{ "color": "<css color>", "outline": { "color": "<css color>", "width": 1.5 } }
+```
+
+`color` is required and behaves exactly as the bare-string form above. `outline` is optional; when present, its `color` is required and its `width` is optional, in display pixels, defaulting to `1.5` when omitted. The outline is per-key — setting an outline on `off` does not apply one to `hot` or `warm`, and each state's outline (color and width) is independent of the others.
+
+A fully transparent fill `color` (`"rgba(0, 0, 0, 0)"`) combined with an `outline` renders a ring with no visible center — this is how a pack makes a state's dot an outline-only indicator, for example a "ring only" cold/off state that still shows against any desktop background:
+
+```json
+"dot_colors": {
+  "hot":  "rgba(255, 105, 180, 1.0)",
+  "warm": "rgba(255, 105, 180, 0.25)",
+  "off":  { "color": "rgba(0, 0, 0, 0)", "outline": { "color": "rgba(140, 132, 120, 0.9)" } }
+}
+```
 
 No fallback to the default pack: `dot_colors` is read from the active pack's manifest only.
 

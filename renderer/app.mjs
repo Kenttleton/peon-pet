@@ -20,6 +20,7 @@ import {
   hitTestDot,
   buildTooltipHtml,
   createPixiTextureLoader,
+  normalizeDotStateColor,
 } from './player.mjs';
 
 // PixiJS's default texture loader offloads createImageBitmap() decoding to
@@ -194,6 +195,7 @@ function redrawDots() {
   const sessions = player.getCurrentSessions();
   const layout = computeDotLayout(sessions, currentWinWidth);
   const dotRadius = 6 * (currentWinWidth / 200);
+  const scaleFactor = currentWinWidth / 200;
   for (let i = 0; i < MAX_DOTS; i++) {
     const g = dotGraphics[i];
     if (i >= layout.length) {
@@ -201,9 +203,12 @@ function redrawDots() {
       continue;
     }
     const dot = layout[i];
-    const color = dot.hot ? dotColors.hot : dot.warm ? dotColors.warm : dotColors.off;
+    const state = dot.hot ? dotColors.hot : dot.warm ? dotColors.warm : dotColors.off;
     g.clear();
-    g.circle(0, 0, dotRadius).fill(colorToRgbaString(color));
+    g.circle(0, 0, dotRadius).fill(colorToRgbaString(state.color));
+    if (state.outline) {
+      g.stroke({ width: state.outline.width * scaleFactor, color: colorToRgbaString(state.outline.color), alignment: 0 });
+    }
     g.position.set(dot.x, dot.y);
     g.visible = true;
   }
@@ -214,7 +219,7 @@ function handlePointerMove(e) {
   const sessions = player.getCurrentSessions();
   const layout = computeDotLayout(sessions, currentWinWidth);
   const hitIndex = hitTestDot(e.offsetX, e.offsetY, layout, currentWinWidth);
-  const html = buildTooltipHtml(sessions, hitIndex, dotColors);
+  const html = buildTooltipHtml(sessions, hitIndex, { hot: dotColors.hot.color, warm: dotColors.warm.color, off: dotColors.off.color });
   // e.screenX/screenY are the cursor's absolute screen position — the
   // tooltip window is positioned by main.js, independent of this window's
   // own bounds, so there's no window-relative math needed here at all.
@@ -282,9 +287,9 @@ window.peonBridge.onConfig(async (config) => {
   // the last pack set instead of falling back to the documented defaults).
   const packColors = (config.dotColors) || {};
   dotColors = {
-    hot: packColors.hot ?? DOT_COLOR_DEFAULTS.hot,
-    warm: packColors.warm ?? DOT_COLOR_DEFAULTS.warm,
-    off: packColors.off ?? DOT_COLOR_DEFAULTS.off,
+    hot: normalizeDotStateColor(packColors.hot ?? DOT_COLOR_DEFAULTS.hot),
+    warm: normalizeDotStateColor(packColors.warm ?? DOT_COLOR_DEFAULTS.warm),
+    off: normalizeDotStateColor(packColors.off ?? DOT_COLOR_DEFAULTS.off),
   };
   document.body.style.borderRadius = `${config.cornerRadius ?? 0}px`;
 
