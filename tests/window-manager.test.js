@@ -37,6 +37,16 @@ describe('createMainWindowState', () => {
     expect(s.x).toBe(10);
     expect(s.y).toBe(20);
   });
+
+  // The main pet window is already focusable:false at the BrowserWindow
+  // level, but on macOS showing ANY window of an app (even a non-focusable
+  // one) via show() still activates the app and steals frontmost-app status
+  // from whatever the user was typing into elsewhere. showInactive() avoids
+  // that. The window is display-only; it must never interrupt the user.
+  test('showInactive true — must never steal OS focus when shown', () => {
+    const s = createMainWindowState(10, 20, 200, 200);
+    expect(s.showInactive).toBe(true);
+  });
 });
 
 describe('createTooltipWindowState', () => {
@@ -65,6 +75,15 @@ describe('createSubAgentWindowState', () => {
     const before = Date.now();
     const s = createSubAgentWindowState('main', 'subagent-pet', 0, 0, 100, 100);
     expect(s.lastActivity).toBeGreaterThanOrEqual(before);
+  });
+
+  // Same rationale as the main window: already focusable:false, but
+  // spawning a sub-agent window must not steal focus from whatever app the
+  // user is typing in. showInactive() is the only way to show a window on
+  // macOS without that side effect.
+  test('showInactive true — must never steal OS focus when shown', () => {
+    const s = createSubAgentWindowState('main', 'subagent-pet', 0, 0, 100, 100);
+    expect(s.showInactive).toBe(true);
   });
 });
 
@@ -383,7 +402,8 @@ describe('show-all event', () => {
     wm.register('main', w, s);
     wm.emit('show-all');
     wm.emit('show-all');
-    expect(w._showCount).toBe(1);
+    // showInactive, not show() — these display-only windows must never steal focus.
+    expect(w._showInactiveCount).toBe(1);
   });
 
   test('is idempotent with a linked, autoShow child', () => {
@@ -396,7 +416,8 @@ describe('show-all event', () => {
     wm.register('sub', sub, subState);
     wm.emit('show-all');
     wm.emit('show-all');
-    expect(sub._showCount).toBe(1);
+    // showInactive, not show() — sub-agent windows must never steal focus.
+    expect(sub._showInactiveCount).toBe(1);
   });
 });
 
@@ -529,13 +550,14 @@ describe('isAppHidden gate', () => {
     const w = makeWin();
     wm.register('main', w, createMainWindowState(0, 0, 100, 100)); // visible: true by default
     expect(w._showCount).toBe(0);
+    expect(w._showInactiveCount).toBe(0);
   });
 
-  test('register() calls show() normally when isAppHidden() returns false', () => {
+  test('register() calls showInactive() normally when isAppHidden() returns false', () => {
     const wm = new WindowManager({ screen: makeScreen(), isAppHidden: () => false });
     const w = makeWin();
     wm.register('main', w, createMainWindowState(0, 0, 100, 100));
-    expect(w._showCount).toBe(1);
+    expect(w._showInactiveCount).toBe(1); // display-only window, never steals focus
   });
 
   test('updateState({visible:true}) suppressed while hidden, and state.visible reflects the suppression', () => {
@@ -574,7 +596,7 @@ describe('isAppHidden gate', () => {
     const wm = new WindowManager({ screen: makeScreen() });
     const w = makeWin();
     wm.register('main', w, createMainWindowState(0, 0, 100, 100));
-    expect(w._showCount).toBe(1);
+    expect(w._showInactiveCount).toBe(1); // display-only window, never steals focus
   });
 
   // ─── flushSuppressed ────────────────────────────────────────────────────
@@ -585,9 +607,10 @@ describe('isAppHidden gate', () => {
     const w = makeWin();
     wm.register('main', w, createMainWindowState(0, 0, 100, 100)); // visible:true, suppressed on register
     expect(w._showCount).toBe(0);
+    expect(w._showInactiveCount).toBe(0);
     hidden = false;
     wm.flushSuppressed();
-    expect(w._showCount).toBe(1);
+    expect(w._showInactiveCount).toBe(1); // display-only window, never steals focus
     expect(wm.getState('main').visible).toBe(true);
   });
 
@@ -604,9 +627,9 @@ describe('isAppHidden gate', () => {
     const wm = new WindowManager({ screen: makeScreen(), isAppHidden: () => false });
     const w = makeWin();
     wm.register('main', w, createMainWindowState(0, 0, 100, 100)); // shown normally on register
-    expect(w._showCount).toBe(1);
+    expect(w._showInactiveCount).toBe(1);
     wm.flushSuppressed();
-    expect(w._showCount).toBe(1); // unchanged — no spurious show() call
+    expect(w._showInactiveCount).toBe(1); // unchanged — no spurious show() call
   });
 
   test('suppressed window, then explicit updateState({visible:false}), then flushSuppressed() does NOT show it', () => {
