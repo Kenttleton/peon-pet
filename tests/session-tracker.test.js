@@ -312,28 +312,28 @@ describe('rankSessionStates', () => {
 // ─── EVENT_TO_ANIM ────────────────────────────────────────────────────────────
 
 describe('EVENT_TO_ANIM', () => {
-  test('SessionStart maps to waking', () => {
-    expect(EVENT_TO_ANIM['SessionStart']).toBe('waking');
+  test('session.start maps to waking', () => {
+    expect(EVENT_TO_ANIM['session.start']).toBe('waking');
   });
 
-  test('Stop maps to celebrate', () => {
-    expect(EVENT_TO_ANIM['Stop']).toBe('celebrate');
+  test('turn.end maps to celebrate', () => {
+    expect(EVENT_TO_ANIM['turn.end']).toBe('celebrate');
   });
 
-  test('UserPromptSubmit maps to typing', () => {
-    expect(EVENT_TO_ANIM['UserPromptSubmit']).toBe('typing');
+  test('prompt.submit maps to typing', () => {
+    expect(EVENT_TO_ANIM['prompt.submit']).toBe('typing');
   });
 
-  test('PermissionRequest maps to alarmed', () => {
-    expect(EVENT_TO_ANIM['PermissionRequest']).toBe('alarmed');
+  test('permission.required maps to alarmed', () => {
+    expect(EVENT_TO_ANIM['permission.required']).toBe('alarmed');
   });
 
-  test('PostToolUseFailure maps to annoyed', () => {
-    expect(EVENT_TO_ANIM['PostToolUseFailure']).toBe('annoyed');
+  test('tool.failed maps to annoyed', () => {
+    expect(EVENT_TO_ANIM['tool.failed']).toBe('annoyed');
   });
 
-  test('PreCompact maps to alarmed', () => {
-    expect(EVENT_TO_ANIM['PreCompact']).toBe('alarmed');
+  test('compact.start maps to alarmed', () => {
+    expect(EVENT_TO_ANIM['compact.start']).toBe('alarmed');
   });
 
   test('unknown event returns undefined', () => {

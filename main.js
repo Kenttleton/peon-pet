@@ -7,7 +7,9 @@ const {
   rankSessionStates,
   EVENT_TO_ANIM,
 } = require('./lib/session-tracker');
-const { JsonlWatcher } = require('./lib/jsonl-watcher');
+const { createFsActivityWatcher } = require('./lib/fs-activity-watcher');
+const { createHookListener } = require('./lib/hook-listener');
+const { createClaudeCodeAdapter } = require('./lib/claude-code-adapter');
 const os = require('os');
 const { loadManifestFromDir, resolvePack } = require('./lib/ceap-manifest');
 const { migrateLegacyCharacters } = require('./lib/ceap-migration');
@@ -19,7 +21,7 @@ const { initLogger, tagConsoleMessages } = require('./lib/logger');
 const { rankSubagents, reconcileSubagentWindows } = require('./lib/subagent-ranking');
 const { resolveSlotPositions } = require('./lib/subagent-layout-engine');
 const { loadLayoutFromDir } = require('./lib/subagent-layout-file');
-const { getBundledSubagentLayoutsDir, getCustomSubagentLayoutsDir } = require('./lib/paths');
+const { getBundledSubagentLayoutsDir, getCustomSubagentLayoutsDir, getHookPortFilePath } = require('./lib/paths');
 
 const cfgMgr = new ConfigManager();
 const IS_DEV = process.argv.includes('--dev');
@@ -513,46 +515,79 @@ function reconcileSubagentRoster() {
   repositionSubAgentWindows();
 }
 
-function handleSessionEvent({ sessionId, event, cwd, timestamp }) {
-  if (!isValidSessionId(sessionId)) return;
+// Handles one common-vocabulary activity event (see lib/activity-events.js)
+// from claudeAdapter's 'activity-event' bus — the single dispatch point
+// every agent adapter's events flow through, replacing the old
+// handleSessionEvent (which consumed JsonlWatcher's Claude-Code-shaped
+// SessionStart/SessionSeen/... events directly). sessionId is always the
+// main session's id, even for a sub-agent-scoped event (tool.start/end,
+// activity.seen, subagent.start/stop) — agentId is what identifies the
+// sub-agent itself.
+function handleActivityEvent(event) {
+  if (!isValidSessionId(event.sessionId)) return;
 
   const now = Date.now();
 
-  // SessionCwd: just update the display name, no tracker change
-  if (event === 'SessionCwd') {
-    if (cwd) {
-      sessionCwds.set(sessionId, cwd);
-      sendSessionUpdate(now);
-    }
-    return;
-  }
-
-  if (event === 'SessionEnd') {
-    tracker.remove(sessionId);
-    sessionCwds.delete(sessionId);
-  } else if (event === 'SessionSeen') {
-    // File existed at startup: register with actual file mtime, no animation, no dedup
-    tracker.update(sessionId, timestamp || now);
-    if (cwd) sessionCwds.set(sessionId, cwd);
-  } else {
-    if (event === 'SessionStart') {
+  switch (event.type) {
+    case 'session.start': {
       // Deduplicate /resume: if exactly one session was seen <5s ago, replace it
       const existing = tracker.entries();
-      const isNew = !existing.some(([id]) => id === sessionId);
+      const isNew = !existing.some(([id]) => id === event.sessionId);
       if (isNew && existing.length === 1) {
         const [oldId, oldEntry] = existing[0];
         if ((now - oldEntry.lastActivity) < 5000) tracker.remove(oldId);
       }
+      tracker.update(event.sessionId, now);
+      if (event.cwd) sessionCwds.set(event.sessionId, event.cwd);
+      break;
     }
-    tracker.update(sessionId, now);
-    if (cwd) sessionCwds.set(sessionId, cwd);
+    case 'state.sync':
+      // File existed at startup: register silently, no animation, no dedup
+      tracker.update(event.sessionId, now);
+      if (event.cwd) sessionCwds.set(event.sessionId, event.cwd);
+      break;
+    case 'session.end':
+      tracker.remove(event.sessionId);
+      sessionCwds.delete(event.sessionId);
+      break;
+    case 'prompt.submit':
+      tracker.update(event.sessionId, now);
+      break;
+    case 'tool.start':
+      if (event.agentId) touchSubagentActivity(event.agentId);
+      else tracker.update(event.sessionId, now);
+      break;
+    case 'tool.end':
+      // Inverse of tool.start: only the main-session (no-agentId) case needs
+      // explicit bookkeeping here — a sub-agent's own aliveness is already
+      // covered by its other events (tool.start/activity.seen).
+      if (!event.agentId) tracker.update(event.sessionId, now);
+      break;
+    case 'turn.end':
+      // sendSessionUpdate's own tick logic would eventually reflect this too,
+      // but a turn finishing is itself activity — update explicitly so it
+      // counts right away.
+      tracker.update(event.sessionId, now);
+      break;
+    case 'subagent.start':
+      touchSubagentActivity(event.agentId);
+      break;
+    case 'subagent.stop':
+      removeKnownSubagent(event.agentId);
+      break;
+    case 'activity.seen':
+      if (event.agentId) touchSubagentActivity(event.agentId);
+      else tracker.update(event.sessionId, now);
+      break;
+    // 'tool.failed' / 'permission.required' / 'compact.start': animation
+    // only (via EVENT_TO_ANIM below) — no tracker/roster bookkeeping.
   }
 
   sendSessionUpdate(now);
 
-  const anim = EVENT_TO_ANIM[event];
+  const anim = EVENT_TO_ANIM[event.type];
   if (anim && win && !win.isDestroyed()) {
-    win.webContents.send('peon-event', { anim, event });
+    win.webContents.send('peon-event', { anim, event: event.type });
   }
 }
 
@@ -604,9 +639,41 @@ function syncRemoteSessionsToTracker(state) {
   sendSessionUpdate(now);
 }
 
-let pollingWatcher = null;
+let fsWatcher = null;
+let hookListener = null;
+let claudeAdapter = null;
+let activityWatchersStarted = false;
 let heartbeatInterval = null;
 let remoteInterval = null;
+
+// Constructs and starts the agent-agnostic activity-detection pieces
+// (fsWatcher/hookListener/claudeAdapter) exactly once per process. Unlike
+// startPolling() below (which intentionally resets session-tracking state
+// on every renderer reload), these three are persistent singletons for the
+// life of the app: in particular, the hook listener's port is written once
+// to the well-known port file that bin/peon-pet-claude-hook.js reads, and
+// restarting the listener on every reload would both hand out a new port
+// that file no longer matches at the moment a hook fires, and leak the
+// previous HTTP server. Guarded so a second call (e.g. from a future
+// caller) is a safe no-op.
+async function startActivityWatchers() {
+  if (activityWatchersStarted) return;
+  activityWatchersStarted = true;
+
+  fsWatcher = createFsActivityWatcher();
+  hookListener = createHookListener();
+  claudeAdapter = createClaudeCodeAdapter({ fsWatcher, hookListener });
+
+  claudeAdapter.on('activity-event', handleActivityEvent);
+
+  claudeAdapter.start();
+  await fsWatcher.start();
+  await hookListener.start();
+
+  const portFilePath = getHookPortFilePath();
+  fs.mkdirSync(path.dirname(portFilePath), { recursive: true });
+  fs.writeFileSync(portFilePath, JSON.stringify({ port: hookListener.port }), 'utf8');
+}
 
 function startPolling() {
   const remoteUrl = cfgMgr.getAppConfig().remoteUrl;
@@ -615,12 +682,12 @@ function startPolling() {
   // load (first boot and any later DevTools reload alike), not just once,
   // so a reload never shows stale/duplicate dots left over from a
   // previous load. Settings (pack/scale/border/etc, via cfgMgr) are
-  // untouched here — only session tracking resets. A fresh JsonlWatcher
-  // redoes its own startup scan over whatever real session files
-  // currently exist, so real activity repopulates this within moments —
-  // the same "picks up current state and updates in-time" behavior a
-  // full app restart already has.
-  if (pollingWatcher) pollingWatcher.stop();
+  // untouched here — only session tracking resets. The activity watchers
+  // themselves (fsWatcher/hookListener/claudeAdapter) are NOT restarted
+  // here — see startActivityWatchers — but real activity (a new prompt,
+  // tool call, etc.) repopulates tracker state within moments, the same
+  // "picks up current state and updates in-time" behavior a full app
+  // restart already has.
   if (heartbeatInterval) clearInterval(heartbeatInterval);
   if (remoteInterval) clearInterval(remoteInterval);
   tracker.clear();
@@ -629,16 +696,6 @@ function startPolling() {
   remoteLastEvents.clear();
   remoteLastTimestamps.clear();
   sendSessionUpdate(Date.now());
-
-  pollingWatcher = new JsonlWatcher();
-
-  pollingWatcher.on('session-event', handleSessionEvent);
-  pollingWatcher.on('subagent-event', ({ parentToolId, event }) => {
-    if (event === 'SubagentStart' || event === 'SubagentActivity') touchSubagentActivity(parentToolId);
-    if (event === 'SubagentStop') removeKnownSubagent(parentToolId);
-  });
-
-  pollingWatcher.start();
 
   // Heartbeat: advance each session's hot/warm/cold phase (a single tick
   // advances a session at most one phase forward — see advanceEntry in
@@ -649,13 +706,12 @@ function startPolling() {
   // phase advancement/pruning happens, so a cold dot clears on its own
   // timer instead of waiting on the next unrelated session event to
   // trigger a check.
-  // Sessions with pending tools are kept hot so the pet stays awake during long tool runs.
   // Also runs the TTL sweep for sub-agent windows whose SubagentStop never fired.
   heartbeatInterval = setInterval(() => {
     const now = Date.now();
     // Sweep knownSubagents directly by each entry's OWN lastActivity (the
-    // timestamp touchSubagentActivity records on every SubagentStart/
-    // SubagentActivity) — not wm's per-window state.lastActivity, which is
+    // timestamp touchSubagentActivity records on every subagent.start/
+    // activity.seen) — not wm's per-window state.lastActivity, which is
     // set once at window-creation time and never updated again, so it
     // would both (a) falsely sweep an actively-working sub-agent whose
     // window has simply been open for 10+ minutes, and (b) never see a
@@ -683,9 +739,6 @@ function startPolling() {
       if (!tracker.entries().some(([sid]) => sid === id)) sessionCwds.delete(id);
     }
 
-    for (const sessionId of pollingWatcher.getActiveSessionIds()) {
-      tracker.update(sessionId, now);
-    }
     sendSessionUpdate(now);
   }, 5000);
 
@@ -1154,7 +1207,9 @@ process.on('SIGHUP',  () => app.quit());
 app.on('before-quit', () => {
   if (heartbeatInterval) { clearInterval(heartbeatInterval); heartbeatInterval = null; }
   if (remoteInterval)    { clearInterval(remoteInterval);    remoteInterval = null; }
-  if (pollingWatcher)    { pollingWatcher.stop();             pollingWatcher = null; }
+  if (claudeAdapter) claudeAdapter.stop();
+  if (fsWatcher) fsWatcher.stop().catch(() => {});
+  if (hookListener) hookListener.stop().catch(() => {});
 });
 
 // Set a baseline name before app.ready so macOS registers the process name
@@ -1165,7 +1220,7 @@ const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();
 } else {
-  app.whenReady().then(() => {
+  app.whenReady().then(async () => {
     const log = initLogger(app);
     log.info('peon-pet starting', { version: app.getVersion(), argv: process.argv.slice(1) });
 
@@ -1187,6 +1242,13 @@ if (!gotLock) {
       return;
     }
     app.setName(packInfo.displayName);
+
+    try {
+      await startActivityWatchers();
+    } catch (err) {
+      log.error('Failed to start activity watchers', { error: err.message });
+    }
+
     loadActiveSubagentLayout();
     createWindow();
     if (process.platform === 'darwin') {
