@@ -459,13 +459,14 @@ function createSubAgentWindow(sessionId) {
     height: subH,
     x: 20,
     y: 0, // provisional — repositionSubAgentWindows() below fixes this immediately
-    // Computed from the real initial state plus wm's own live gate, at the
-    // exact moment of creation — not a static show:false guess that
-    // register()'s _reconcile()/_applyVisibility() corrects a moment later.
-    // This keeps a sub-agent window created while the app is natively
-    // hidden from popping on screen (Electron's own show:true default),
-    // while matching whatever the gate would decide anyway.
-    show: wm.shouldShowOnCreate(initialState),
+    // Always false: Electron's `show` constructor option has no inactive
+    // variant, so show:true here would steal OS focus exactly like a raw
+    // win.show() call does, before register()'s _reconcile() ever runs.
+    // register(key, win, initialState) below reveals it correctly instead
+    // (via _applyVisibility -> showInactive(), since this state's
+    // showInactive is true), synchronously, in the same tick — so there is
+    // no flash, just no stolen focus.
+    show: false,
     transparent: true,
     frame: false,
     roundedCorners: false,
@@ -1164,15 +1165,15 @@ function openDevToolsWindow() {
   }
 
   const initialState = createDevToolsWindowState();
-  // Computed from the real initial state plus wm's own live gate, at the
-  // exact moment of creation — see createSubAgentWindow's identical comment
-  // above for the full reasoning. Empirically verified (standalone Electron
-  // script) that show:false + setDevToolsWebContents +
-  // openDevTools({mode:'detach'}) compose correctly: the window stays
-  // invisible through the whole open sequence when this evaluates false.
+  // Always false — register(...) below reveals it correctly instead (via
+  // _applyVisibility, respecting the live app-hidden gate same as any
+  // other window). Empirically verified (standalone Electron script) that
+  // show:false + setDevToolsWebContents + openDevTools({mode:'detach'})
+  // compose correctly: the window stays invisible through the whole open
+  // sequence until _applyVisibility actually shows it.
   devtoolsWin = new BrowserWindow({
     width: 900, height: 600, title: 'DevTools',
-    show: wm.shouldShowOnCreate(initialState),
+    show: false,
   });
   win.webContents.setDevToolsWebContents(devtoolsWin.webContents);
   win.webContents.openDevTools({ mode: 'detach' });
@@ -1197,6 +1198,12 @@ function createWindow() {
     height: petH,
     x,
     y,
+    // False always: Electron's `show` constructor option has no inactive
+    // variant, so show:true (the default) would steal OS focus at app
+    // launch exactly like a raw win.show() call does. wm.register(...)
+    // below reveals it correctly instead (showInactive(), since this
+    // state's showInactive is true), synchronously in the same tick.
+    show: false,
     transparent: true,
     frame: false,
     roundedCorners: false,

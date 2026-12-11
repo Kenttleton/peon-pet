@@ -649,24 +649,3 @@ describe('isAppHidden gate', () => {
   });
 });
 
-// ─── shouldShowOnCreate ───────────────────────────────────────────────────────
-
-describe('shouldShowOnCreate', () => {
-  test('true when state.visible is true and isAppHidden() is false', () => {
-    const wm = new WindowManager({ screen: makeScreen(), isAppHidden: () => false });
-    const state = createMainWindowState(0, 0, 100, 100); // visible: true
-    expect(wm.shouldShowOnCreate(state)).toBe(true);
-  });
-
-  test('false when isAppHidden() is true, regardless of state.visible', () => {
-    const wm = new WindowManager({ screen: makeScreen(), isAppHidden: () => true });
-    const state = createMainWindowState(0, 0, 100, 100); // visible: true
-    expect(wm.shouldShowOnCreate(state)).toBe(false);
-  });
-
-  test('false when state.visible is false, regardless of isAppHidden()', () => {
-    const wm = new WindowManager({ screen: makeScreen(), isAppHidden: () => false });
-    const state = createTooltipWindowState('main'); // visible: false
-    expect(wm.shouldShowOnCreate(state)).toBe(false);
-  });
-});

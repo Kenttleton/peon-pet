@@ -886,6 +886,32 @@ describe('idle backstop — a sub-agent with an outstanding tool call is busy, n
     expect(events.filter((e) => e.type === 'subagent.stop' && e.agentId === 'ag-killed')).toHaveLength(1);
     adapter.stop();
   });
+
+  // Mirrors the main session's own protection: a long text-only reply with
+  // no tool call keeps the main session's dot hot via activity.seen
+  // (lib/claude-code-adapter.js#_handleAssistant + main.js's
+  // markSessionActive), not just via an outstanding tool. A sub-agent
+  // generating a long reply has no outstanding tool either, but Claude
+  // Code still reports it via periodic agent_progress records in the
+  // PARENT session's transcript — a signal this adapter already captures
+  // into _subagentStatus (_markSubagentLive, called from _handleProgress)
+  // but, before this fix, never consulted when deciding whether to stop.
+  test('a recent agent_progress record (no in-flight tool) also defers the backstop, same as the main session\'s activity.seen', async () => {
+    const { adapter, subagentRegistration, sessionRegistration } = setup({ idleTimeoutMs: 100, subagentMaxBusyMs: 300 });
+    const events = collect(adapter);
+    subagentRegistration.onNewContent(subagentFilePath('ag-progress'), line({ x: 1 }), { isStartup: false });
+    sessionRegistration.onNewContent(
+      sessionFilePath(),
+      line({ type: 'progress', parentToolUseID: 'ag-progress', data: { type: 'agent_progress' } }),
+      { isStartup: false },
+    );
+    subagentRegistration.onIdle(subagentFilePath('ag-progress'));
+    await wait(200);
+    expect(events.some((e) => e.type === 'subagent.stop')).toBe(false);
+    await wait(300);
+    expect(events.filter((e) => e.type === 'subagent.stop' && e.agentId === 'ag-progress')).toHaveLength(1);
+    adapter.stop();
+  });
 });
 
 // ─── Cross-source dedupe for one-shot events ─────────────────────────────
