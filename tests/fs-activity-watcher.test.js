@@ -59,4 +59,41 @@ describe('createFsActivityWatcher', () => {
     expect(seenB).toEqual(['B\n']);
     await watcher.stop();
   });
+
+  test('unwatch() followed by a fresh watch() on the same root re-discovers a file on the next scan', async () => {
+    const dir = tmpDir();
+    const fp = path.join(dir, 'e.log');
+    fs.writeFileSync(fp, 'one\n');
+    const watcher = createFsActivityWatcher();
+    const calls1 = [];
+    watcher.watch({ root: dir, glob: '*.log', idleTimeoutMs: 1000, onNewContent: (f, t) => calls1.push(t), onIdle: () => {} });
+    await watcher.start();
+    expect(calls1).toEqual(['one\n']);
+
+    watcher.unwatch(dir);
+
+    const calls2 = [];
+    watcher.watch({ root: dir, glob: '*.log', idleTimeoutMs: 1000, onNewContent: (f, t) => calls2.push(t), onIdle: () => {} });
+    await new Promise(r => setTimeout(r, 1300)); // allow the next periodic root scan to run
+    expect(calls2.length).toBeGreaterThan(0);
+    await watcher.stop();
+  }, 10000);
+
+  test('a file re-enters watching after onIdle fires and later receives new content', async () => {
+    const dir = tmpDir();
+    const fp = path.join(dir, 'd.log');
+    fs.writeFileSync(fp, 'first\n');
+    const watcher = createFsActivityWatcher();
+    const newContentCalls = [];
+    const idled = [];
+    watcher.watch({ root: dir, glob: '*.log', idleTimeoutMs: 200, onNewContent: (f, t) => newContentCalls.push(t), onIdle: (f) => idled.push(f) });
+    await watcher.start();
+    await new Promise(r => setTimeout(r, 400)); // allow onIdle to fire
+    expect(idled).toEqual([fp]);
+
+    fs.appendFileSync(fp, 'revived\n');
+    await new Promise(r => setTimeout(r, 1300)); // allow the next periodic root scan to re-register the file
+    expect(newContentCalls.some(t => t.includes('revived'))).toBe(true);
+    await watcher.stop();
+  }, 10000);
 });
