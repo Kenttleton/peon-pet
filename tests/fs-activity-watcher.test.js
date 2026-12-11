@@ -60,7 +60,7 @@ describe('createFsActivityWatcher', () => {
     await watcher.stop();
   });
 
-  test('unwatch() followed by a fresh watch() on the same root re-discovers a file on the next scan', async () => {
+  test('unwatch() followed by a fresh watch() on the same root resumes from where it left off, with no replay', async () => {
     const dir = tmpDir();
     const fp = path.join(dir, 'e.log');
     fs.writeFileSync(fp, 'one\n');
@@ -74,12 +74,13 @@ describe('createFsActivityWatcher', () => {
 
     const calls2 = [];
     watcher.watch({ root: dir, glob: '*.log', idleTimeoutMs: 1000, onNewContent: (f, t) => calls2.push(t), onIdle: () => {} });
-    await new Promise(r => setTimeout(r, 1300)); // allow the next periodic root scan to run
-    expect(calls2.length).toBeGreaterThan(0);
+    fs.appendFileSync(fp, 'two\n');
+    await new Promise(r => setTimeout(r, 1300)); // allow the next periodic root scan to re-register and read
+    expect(calls2).toEqual(['two\n']); // only the delta since teardown, never a replay of 'one\n'
     await watcher.stop();
   }, 10000);
 
-  test('a file re-enters watching after onIdle fires and later receives new content', async () => {
+  test('a file re-enters watching after onIdle fires and delivers only the bytes written after revival', async () => {
     const dir = tmpDir();
     const fp = path.join(dir, 'd.log');
     fs.writeFileSync(fp, 'first\n');
@@ -90,10 +91,11 @@ describe('createFsActivityWatcher', () => {
     await watcher.start();
     await new Promise(r => setTimeout(r, 400)); // allow onIdle to fire
     expect(idled).toEqual([fp]);
+    expect(newContentCalls).toEqual(['first\n']); // delivered once, during startup
 
     fs.appendFileSync(fp, 'revived\n');
     await new Promise(r => setTimeout(r, 1300)); // allow the next periodic root scan to re-register the file
-    expect(newContentCalls.some(t => t.includes('revived'))).toBe(true);
+    expect(newContentCalls).toEqual(['first\n', 'revived\n']); // only the new delta, no replay of 'first\n'
     await watcher.stop();
   }, 10000);
 });
