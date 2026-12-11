@@ -50,6 +50,8 @@ peon-pet status                # show current config
 peon-pet status --verbose      # + config file path and LaunchAgent state
 peon-pet install               # install as macOS LaunchAgent
 peon-pet uninstall             # remove the LaunchAgent
+peon-pet hooks install         # add peon-pet's Claude Code hooks to ~/.claude/settings.json
+peon-pet hooks uninstall       # remove them again (other tools' hooks are left alone)
 ```
 
 Without `npm link`, prefix any command with `node bin/peon-pet.js` or `./node_modules/.bin/peon-pet`.
@@ -79,6 +81,22 @@ peon-pet uninstall
 ```
 
 > **Note:** `npm run build` is required before `peon-pet install`. If you skip it, `install` will exit with an error telling you to build first. After pulling updates you may want to rebuild before reinstalling so the LaunchAgent picks up any new bundled assets.
+
+## Claude Code hooks (recommended)
+
+peon-pet watches Claude Code's transcript files under `~/.claude/projects/`
+out of the box, but some signals only arrive through Claude Code's native
+hooks — most notably real prompt submissions (typing), permission prompts
+(alarmed), and sub-agent start/stop. Without hooks those animations may be
+missing or late. Register them once with:
+
+```bash
+peon-pet hooks install
+```
+
+This adds one entry per hook event to `~/.claude/settings.json` (it never
+modifies or removes another tool's entries, and refuses to touch the file at
+all if it isn't valid JSON). Remove them with `peon-pet hooks uninstall`.
 
 ## Dock controls
 
@@ -128,20 +146,32 @@ npm run build  # build Peon Pet.app to dist/mac-arm64/ for peon-pet install
 npm test       # runs Jest test suite
 ```
 
-Simulate an event without a real Claude Code session by writing directly to a
-fake session file under `~/.claude/projects/` — `lib/jsonl-watcher.js` polls
-any UUID-named `.jsonl` file there:
+Activity detection is split into a generic file watcher
+(`lib/fs-activity-watcher.js`), a generic local hook listener
+(`lib/hook-listener.js`), and a per-agent adapter
+(`lib/claude-code-adapter.js`) that turns Claude Code's transcripts and hook
+payloads into a small common event vocabulary (`lib/activity-events.js`).
+See `docs/superpowers/specs/2026-12-10-agent-agnostic-activity-detection-design.md`
+for the design.
+
+Simulate activity without a real Claude Code session by writing to a fake
+session file under `~/.claude/projects/` (any UUID-named `.jsonl` one
+directory down). A file only counts once it has content — creating an empty
+file does nothing until a line is written:
 
 ```bash
 mkdir -p ~/.claude/projects/test-project
 SESSION_FILE=~/.claude/projects/test-project/$(uuidgen | tr '[:upper:]' '[:lower:]').jsonl
-touch "$SESSION_FILE"   # brand-new file → fires SessionStart ("waking")
 
-echo '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{}}]}}' >> "$SESSION_FILE"
-# ...left pending ~7s with no matching tool_result → fires PermissionRequest ("alarmed")
+echo '{"type":"assistant","message":{"content":[{"type":"text","text":"hi"}]}}' >> "$SESSION_FILE"
+# first line in a new file → session.start ("waking"), and the session's dot turns hot
+
+echo '{"type":"system","subtype":"turn_duration"}' >> "$SESSION_FILE"
+# → turn.end ("celebrate")
 ```
 
-Valid events: `SessionStart`, `SessionEnd`, `Stop`, `UserPromptSubmit`, `PermissionRequest`, `PostToolUseFailure`, `PreCompact`. See `docs/superpowers/plans/2026-10-01-renderer-rewrite-feature-test-plan.md` Section 2 for the exact trigger for each.
+Transcript files not modified in the 10 minutes before the app started are
+treated as history: they're tracked from their current end, not replayed.
 
 ## Pets
 

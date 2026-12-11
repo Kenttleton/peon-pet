@@ -12,7 +12,7 @@ instead — that doesn't touch this repo at all.
 | `main.js` | Electron main process: window management, session tracking, CEAP pack resolution, the `peon-asset://` protocol handler, IPC. |
 | `preload.js` | Bridges `lib/anim-state.js` and a few IPC channels into the renderer via `contextBridge` (the renderer runs with `contextIsolation: true`, so it can't `require()` anything itself). |
 | `renderer/app.js` | The "player" — a Three.js scene that consumes the `peon-config`/`peon-event`/`session-update` IPC messages and draws the sprite, borders, background, session dots, and flash/particle effects. ES module, loaded by `renderer/index.html`. |
-| `lib/*.js` | Pure, testable CommonJS modules: `ceap-manifest.js` (schema validation + pack resolution), `ceap-migration.js` (legacy pack migration), `anim-state.js` (UV math), `session-tracker.js`, `jsonl-watcher.js`, `window-position.js`. No Electron APIs — these all run under plain Jest. |
+| `lib/*.js` | Pure, testable CommonJS modules: `ceap-manifest.js` (schema validation + pack resolution), `ceap-migration.js` (legacy pack migration), `anim-state.js` (UV math), `session-tracker.js`, `window-position.js`, and the activity-detection pieces — `fs-activity-watcher.js` (generic file watcher), `hook-listener.js` (generic local hook listener), `claude-code-adapter.js` (Claude Code's transcript + hook interpretation), `activity-events.js` (the common event vocabulary), `hook-installer.js`. No Electron APIs — these all run under plain Jest. |
 | `renderer/assets/<name>/` | Bundled CEAP packs (see `docs/ceap-spec.md`). This set is fixed; new pets go in `~/.openpeon/pets/`, not here. |
 | `tests/` | One `*.test.js` file per `lib/*.js` module, plus `assets.test.js` for the bundled packs. |
 | `docs/ceap-spec.md` | The CEAP pack format peon-pet reads. Read this before touching pack resolution, fallback behavior, or the manifest schema. |
@@ -35,8 +35,13 @@ instead — that doesn't touch this repo at all.
    `renderer/app.js`'s `initScene` builds the Three.js scene from it —
    scene setup can't happen at module load, since the pack data isn't
    known until this message arrives.
-4. Claude Code hook events flow through `lib/jsonl-watcher.js` →
-   `lib/session-tracker.js` → `main.js`'s `peon-event`/`session-update` IPC
+4. Claude Code activity — transcript changes seen by
+   `lib/fs-activity-watcher.js` and native hook payloads received by
+   `lib/hook-listener.js` — is interpreted by `lib/claude-code-adapter.js`
+   into common-vocabulary events (`lib/activity-events.js`; design in
+   `docs/superpowers/specs/2026-12-10-agent-agnostic-activity-detection-design.md`)
+   → `main.js`'s `handleActivityEvent` → `lib/session-tracker.js` →
+   `main.js`'s `peon-event`/`session-update` IPC
    → `renderer/app.js`'s `playAnim`, which does CEAP's variant-selection
    (random, no-immediate-repeat) when a category has more than one
    variant.
