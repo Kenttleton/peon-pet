@@ -333,6 +333,16 @@ const IN_FLIGHT_MAX_SILENCE_MS = 10 * 60 * 1000;
 function clearInFlightMainTools(sessionId) {
   inFlightMainTools.delete(sessionId);
 }
+
+// tracker.update, but never moves a session's lastActivity backwards: a
+// startup-replayed event stamped with an older mtime (e.g. a sub-agent
+// transcript last written before its parent session's) must not demote a
+// session already known to be more recent.
+function markSessionActive(sessionId, at) {
+  const existing = tracker.entries().find(([id]) => id === sessionId);
+  if (existing && existing[1].lastActivity > at) return;
+  tracker.update(sessionId, at);
+}
 const remoteSessionIds = new Set();
 const remoteLastEvents = new Map();  // session_id → last event string
 const remoteLastTimestamps = new Map();  // session_id → last accepted incoming timestamp (ms)
@@ -503,9 +513,9 @@ function effectiveSubagentCap() {
 // avoid creating a window, but to avoid ever adding this parentToolId to
 // knownSubagents (and therefore avoid reconcileSubagentRoster's work)
 // while sub-agent windows are fully disabled.
-function touchSubagentActivity(parentToolId) {
+function touchSubagentActivity(parentToolId, at = Date.now()) {
   if (effectiveSubagentCap() === 0) return;
-  knownSubagents.set(parentToolId, { lastActivity: Date.now() });
+  knownSubagents.set(parentToolId, { lastActivity: at });
   reconcileSubagentRoster();
 }
 
@@ -545,7 +555,17 @@ function handleActivityEvent(event) {
   if (!isValidSessionId(event.sessionId)) return;
 
   const now = Date.now();
-  lastSessionSignalAt.set(event.sessionId, now);
+  // When the activity actually happened. Live events carry no timestamp
+  // (they happened now); events from the adapter's startup replay of a
+  // recent transcript carry the file's mtime, so replayed history is
+  // anchored to when it was really written — not restarted at launch time.
+  // This matters most for the in-flight keep-alive below: a replayed
+  // trailing tool_use with no tool_result (a session killed mid-tool-call
+  // before launch) must only get what's left of its
+  // IN_FLIGHT_MAX_SILENCE_MS budget as measured from the file's mtime,
+  // exactly as if the app had been running all along — not a fresh window.
+  const at = typeof event.timestamp === 'number' ? Math.min(event.timestamp, now) : now;
+  lastSessionSignalAt.set(event.sessionId, Math.max(lastSessionSignalAt.get(event.sessionId) || 0, at));
 
   switch (event.type) {
     case 'session.start': {
@@ -556,7 +576,7 @@ function handleActivityEvent(event) {
         const [oldId, oldEntry] = existing[0];
         if ((now - oldEntry.lastActivity) < 5000) tracker.remove(oldId);
       }
-      tracker.update(event.sessionId, now);
+      markSessionActive(event.sessionId, at);
       if (event.cwd) sessionCwds.set(event.sessionId, event.cwd);
       break;
     }
@@ -564,7 +584,7 @@ function handleActivityEvent(event) {
       // File existed at startup: register silently, no animation, no dedup.
       // Stamped with when the session was really last active (the adapter
       // supplies the transcript's mtime), not "now".
-      tracker.update(event.sessionId, event.timestamp || now);
+      markSessionActive(event.sessionId, at);
       if (event.cwd) sessionCwds.set(event.sessionId, event.cwd);
       break;
     case 'session.end':
@@ -577,17 +597,17 @@ function handleActivityEvent(event) {
       // A fresh prompt never carries forward stale in-flight state (e.g.
       // from an app restart mid-tool-call).
       clearInFlightMainTools(event.sessionId);
-      tracker.update(event.sessionId, now);
+      markSessionActive(event.sessionId, at);
       break;
     case 'tool.start':
-      if (event.agentId) touchSubagentActivity(event.agentId);
+      if (event.agentId) touchSubagentActivity(event.agentId, at);
       else {
         if (event.toolUseId) {
           let set = inFlightMainTools.get(event.sessionId);
           if (!set) { set = new Set(); inFlightMainTools.set(event.sessionId, set); }
           set.add(event.toolUseId);
         }
-        tracker.update(event.sessionId, now);
+        markSessionActive(event.sessionId, at);
       }
       break;
     case 'tool.end':
@@ -601,7 +621,7 @@ function handleActivityEvent(event) {
           set.delete(event.toolUseId);
           if (set.size === 0) inFlightMainTools.delete(event.sessionId);
         }
-        if (event.type === 'tool.end') tracker.update(event.sessionId, now);
+        if (event.type === 'tool.end') markSessionActive(event.sessionId, at);
       }
       break;
     case 'turn.end':
@@ -610,17 +630,17 @@ function handleActivityEvent(event) {
       // counts right away. Nothing is legitimately still in flight once
       // the turn is over.
       clearInFlightMainTools(event.sessionId);
-      tracker.update(event.sessionId, now);
+      markSessionActive(event.sessionId, at);
       break;
     case 'subagent.start':
-      touchSubagentActivity(event.agentId);
+      touchSubagentActivity(event.agentId, at);
       break;
     case 'subagent.stop':
       removeKnownSubagent(event.agentId);
       break;
     case 'activity.seen':
-      if (event.agentId) touchSubagentActivity(event.agentId);
-      else tracker.update(event.sessionId, now);
+      if (event.agentId) touchSubagentActivity(event.agentId, at);
+      else markSessionActive(event.sessionId, at);
       break;
     // 'permission.required' / 'compact.start': animation only (via
     // EVENT_TO_ANIM below) — no tracker/roster bookkeeping. ('tool.failed'

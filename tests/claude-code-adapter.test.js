@@ -648,6 +648,121 @@ describe('startup catch-up — staleness filter and real mtime', () => {
   }, 10000);
 });
 
+// ─── Startup replay: every replayed event carries the file's mtime ──────
+//
+// A recent-enough transcript (under the staleness cutoff) has its content
+// replayed at startup. Every event that replay produces must be stamped with
+// the file's mtime — not just state.sync — or main.js would stamp the
+// replayed tool.start/activity.seen/tool.end/turn.end with "now", undoing
+// state.sync's correct timestamp and (with a trailing unresolved tool_use)
+// handing a long-dead session a fresh in-flight keep-alive window.
+
+describe('startup replay — every replayed event is stamped with the file mtime', () => {
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const assistantTool = (id) => ({ type: 'assistant', cwd: '/p', message: { content: [{ type: 'tool_use', id, name: 'Bash', input: {} }] } });
+  const userResult = (id) => ({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id }] } });
+  const assistantText = { type: 'assistant', message: { content: [{ type: 'text', text: 'thinking out loud' }] } };
+  const turnDuration = { type: 'system', subtype: 'turn_duration' };
+
+  test('real watcher: an 8-minute-old transcript ending in a dangling tool_use replays with the old mtime on every event; later live content carries none', async () => {
+    const projectsRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'peon-pet-cca-replay-'));
+    const projDir = path.join(projectsRoot, 'proj');
+    fs.mkdirSync(projDir);
+    const id = 'abababab-1111-2222-3333-444444444444';
+    const fp = path.join(projDir, `${id}.jsonl`);
+    fs.writeFileSync(fp, lines(
+      assistantText,
+      assistantTool('tu-done'),
+      userResult('tu-done'),
+      turnDuration,
+      assistantTool('tu-dangling'), // killed mid-tool-call: no tool_result ever
+    ));
+    const oldTime = new Date(Date.now() - 8 * 60 * 1000);
+    fs.utimesSync(fp, oldTime, oldTime);
+    const oldMtime = fs.statSync(fp).mtimeMs;
+
+    const realFsWatcher = createFsActivityWatcher();
+    const hookListener = { registerAgent: jest.fn(), start: jest.fn(), stop: jest.fn(), port: 0 };
+    const adapter = createClaudeCodeAdapter({ fsWatcher: realFsWatcher, hookListener, projectsDir: projectsRoot });
+    const events = collect(adapter);
+    await realFsWatcher.start();
+
+    const replayed = events.filter((e) => e.sessionId === id);
+    expect(replayed.map((e) => e.type)).toEqual(['state.sync', 'activity.seen', 'tool.start', 'tool.end', 'turn.end', 'tool.start']);
+    expect(replayed.find((e) => e.toolUseId === 'tu-dangling').type).toBe('tool.start');
+    for (const e of replayed) expect(e.timestamp).toBe(oldMtime);
+    // Nothing replayed looks fresh: every event is ~8 minutes old.
+    for (const e of replayed) expect(Date.now() - e.timestamp).toBeGreaterThan(7 * 60 * 1000);
+
+    // The session resumes for real: live content is "now" (no timestamp).
+    const before = events.length;
+    fs.appendFileSync(fp, line(userResult('tu-dangling')));
+    await wait(800);
+    await realFsWatcher.stop();
+    adapter.stop();
+    const live = events.slice(before).filter((e) => e.sessionId === id);
+    expect(live.map((e) => e.type)).toEqual(['tool.end']);
+    expect(live[0]).not.toHaveProperty('timestamp');
+  }, 10000);
+
+  test('real watcher: a transcript modified seconds ago (genuinely mid-tool-call at launch) replays its dangling tool_use stamped with that recent mtime', async () => {
+    const projectsRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'peon-pet-cca-replay-'));
+    const projDir = path.join(projectsRoot, 'proj');
+    fs.mkdirSync(projDir);
+    const id = 'acacacac-1111-2222-3333-444444444444';
+    const fp = path.join(projDir, `${id}.jsonl`);
+    fs.writeFileSync(fp, line(assistantTool('tu-live')));
+    const recentMtime = fs.statSync(fp).mtimeMs;
+
+    const realFsWatcher = createFsActivityWatcher();
+    const hookListener = { registerAgent: jest.fn(), start: jest.fn(), stop: jest.fn(), port: 0 };
+    const adapter = createClaudeCodeAdapter({ fsWatcher: realFsWatcher, hookListener, projectsDir: projectsRoot });
+    const events = collect(adapter);
+    await realFsWatcher.start();
+    await realFsWatcher.stop();
+    adapter.stop();
+
+    const start = events.find((e) => e.type === 'tool.start' && e.toolUseId === 'tu-live');
+    expect(start).toBeDefined();
+    expect(start.timestamp).toBe(recentMtime);
+    expect(Date.now() - start.timestamp).toBeLessThan(5000);
+  });
+
+  test('real watcher: a replayed sub-agent file is stamped with its mtime, and a long-dead dangling tool does not get a fresh busy window', async () => {
+    const projectsRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'peon-pet-cca-replay-sub-'));
+    const subDir = path.join(projectsRoot, 'proj', SESSION_ID, 'subagents');
+    fs.mkdirSync(subDir, { recursive: true });
+    const deadPath = path.join(subDir, 'agent-ag-dead.jsonl');
+    const livePath = path.join(subDir, 'agent-ag-working.jsonl');
+    fs.writeFileSync(deadPath, line(assistantTool('tu-dead')));
+    fs.writeFileSync(livePath, line(assistantTool('tu-working')));
+    const oldTime = new Date(Date.now() - 8 * 60 * 1000);
+    fs.utimesSync(deadPath, oldTime, oldTime);
+    const deadMtime = fs.statSync(deadPath).mtimeMs;
+
+    const realFsWatcher = createFsActivityWatcher();
+    const hookListener = { registerAgent: jest.fn(), start: jest.fn(), stop: jest.fn(), port: 0 };
+    // Busy bound (3s) far shorter than the dead file's age (8 min) but far
+    // longer than the idle timeout: the dead sub-agent must be stopped at its
+    // first idle check, while the just-written one stays busy.
+    const adapter = createClaudeCodeAdapter({
+      fsWatcher: realFsWatcher, hookListener, projectsDir: projectsRoot, idleTimeoutMs: 200, subagentMaxBusyMs: 3000,
+    });
+    const events = collect(adapter);
+    await realFsWatcher.start();
+
+    const deadReplay = events.filter((e) => e.agentId === 'ag-dead');
+    expect(deadReplay.map((e) => e.type)).toEqual(['state.sync', 'activity.seen']);
+    for (const e of deadReplay) expect(e.timestamp).toBe(deadMtime);
+
+    await wait(1000);
+    await realFsWatcher.stop();
+    adapter.stop();
+    expect(events.filter((e) => e.type === 'subagent.stop' && e.agentId === 'ag-dead')).toHaveLength(1);
+    expect(events.some((e) => e.type === 'subagent.stop' && e.agentId === 'ag-working')).toBe(false);
+  }, 10000);
+});
+
 // ─── subagent.stop is a lasting one-shot per agentId ─────────────────────
 
 describe('correlation — subagent.stop fires exactly once per stop, regardless of repeats', () => {
