@@ -498,16 +498,28 @@ and MUST reject a `frames` or `fps` that is not a positive number.
 ## Event Mapping
 
 Player applications map their own event vocabulary onto CEAP's fixed
-categories. peon-pet's mapping (`lib/session-tracker.js`):
+categories. As of the [Agent-Agnostic Activity
+Detection](superpowers/specs/2026-12-10-agent-agnostic-activity-detection-design.md)
+design, peon-pet's own vocabulary is itself agent-agnostic — a fixed set of
+~12 internal event types (`session.start`, `tool.start`, `subagent.stop`,
+...) that every supported agent's own detection (native hooks, filesystem
+watching, or a native plugin, depending on the agent) is translated into
+before reaching this mapping. A pack's categories therefore trigger
+identically regardless of which agent produced the underlying signal — this
+table maps from peon-pet's own vocabulary, never from any one agent's
+native event names directly. Current mapping (`main.js`'s
+`handleActivityEvent`):
 
-| Claude Code event | CEAP category |
+| Common activity event | CEAP category |
 |---|---|
-| `SessionStart` | `waking` |
-| `UserPromptSubmit` | `typing` |
-| `Stop` | `celebrate` |
-| `PermissionRequest` | `alarmed` |
-| `PreCompact` | `alarmed` |
-| `PostToolUseFailure` | `annoyed` |
+| `session.start` | `waking` |
+| `prompt.submit` | `typing` |
+| `turn.end` | `celebrate` |
+| `permission.required` | `alarmed` |
+| `compact.start` | `alarmed` |
+| `tool.failed` | `annoyed` |
+
+(`tool.start`/`tool.end`/`subagent.start`/`subagent.stop`/`activity.seen`/`state.sync`/`session.end` drive hot/warm/cold session-dot tracking and the sub-agent window roster, not a CEAP category directly — see the activity-detection design doc for their full role.)
 
 ## Player Behavior
 
