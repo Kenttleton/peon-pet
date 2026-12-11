@@ -2,7 +2,7 @@
 
 const os = require('os');
 const path = require('path');
-const { getUserDataDir, getConfigPath, getBundledPacksDir, getCustomPacksDir, getBundledSubagentLayoutsDir, getCustomSubagentLayoutsDir } = require('../lib/paths');
+const { getUserDataDir, getConfigPath, getHookPortFilePath, getBundledPacksDir, getCustomPacksDir, getBundledSubagentLayoutsDir, getCustomSubagentLayoutsDir } = require('../lib/paths');
 
 describe('paths', () => {
   test('getUserDataDir returns macOS convention on darwin', () => {
@@ -12,6 +12,10 @@ describe('paths', () => {
 
   test('getConfigPath is inside getUserDataDir', () => {
     expect(getConfigPath()).toBe(path.join(getUserDataDir(), 'peon-pet-config.json'));
+  });
+
+  test('getHookPortFilePath is inside getUserDataDir', () => {
+    expect(getHookPortFilePath()).toBe(path.join(getUserDataDir(), 'activity-hook-port.json'));
   });
 
   test('getBundledPacksDir points at renderer/assets', () => {
