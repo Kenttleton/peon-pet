@@ -49,8 +49,10 @@ activity-detection bugs.
    This builds the renderer and launches Electron with `--dev`, which opens
    DevTools and enables debug-level logging.
 
-4. **Turn on renderer event logging** (one time; it survives reloads). In
-   the main pet window's DevTools console, run:
+4. **Turn on renderer event logging.** Only needed outside dev mode —
+   `npm run dev` already loads the renderer with `?debug=1` and this is on
+   by default. If you're running a packaged build instead, do this once (it
+   survives reloads) in the main pet window's DevTools console:
    ```js
    localStorage.setItem('peon-pet-debug', '1'); location.reload();
    ```
@@ -136,6 +138,11 @@ pass/fail and note your Claude Code version: `claude --version`.
   write. After that it cools normally. It must **not** stay hot for about
   10 minutes after launch. In the event tap, the dangling `tool.start`
   carries the old timestamp.
+  Before judging the result, confirm in the event tap that the last
+  replayed event for this session really is an unmatched `tool.start`
+  with no `tool.end` after it — if Claude Code managed to record a
+  `tool_result` before the kill, there's no dangling tool and this quietly
+  turns into a re-run of A2 instead.
 
 - [ ] **A4. A session genuinely mid-tool-call when the app launches stays hot.**
   *Setup:* start `sleep 90` in Claude Code's Bash, then launch the app
