@@ -98,4 +98,28 @@ describe('createFsActivityWatcher', () => {
     expect(newContentCalls).toEqual(['first\n', 'revived\n']); // only the new delta, no replay of 'first\n'
     await watcher.stop();
   }, 10000);
+
+  test('a remembered offset is pruned once the file is gone, so a later file at the same path starts fresh', async () => {
+    const dir = tmpDir();
+    const fp = path.join(dir, 'f.log');
+    fs.writeFileSync(fp, 'AAAAAA\n'); // 7 bytes; this is the offset that would be remembered on idle
+    const watcher = createFsActivityWatcher();
+    const newContentCalls = [];
+    const idled = [];
+    watcher.watch({ root: dir, glob: '*.log', idleTimeoutMs: 200, onNewContent: (f, t) => newContentCalls.push(t), onIdle: (f) => idled.push(f) });
+    await watcher.start();
+    await new Promise(r => setTimeout(r, 400)); // allow onIdle to fire, remembering offset 7
+    expect(idled).toEqual([fp]);
+
+    fs.unlinkSync(fp); // the path no longer matches any scan, so its remembered offset should be pruned
+    await new Promise(r => setTimeout(r, 800)); // allow a periodic root scan to run while the path is absent
+
+    // Recreate at the same path with content longer than the stale offset (7 bytes), so if pruning
+    // had NOT happened, the stale offset would make the next read skip the leading bytes instead of
+    // delivering the whole (brand-new, as far as this path is concerned) file.
+    fs.writeFileSync(fp, 'BBBBBBBBBB\n'); // 11 bytes
+    await new Promise(r => setTimeout(r, 1100)); // allow the next periodic root scan to re-register it
+    expect(newContentCalls).toEqual(['AAAAAA\n', 'BBBBBBBBBB\n']);
+    await watcher.stop();
+  }, 10000);
 });
