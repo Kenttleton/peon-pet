@@ -1,7 +1,10 @@
 'use strict';
 
+const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { createClaudeCodeAdapter } = require('../lib/claude-code-adapter');
+const { createFsActivityWatcher } = require('../lib/fs-activity-watcher');
 const { isValidEvent } = require('../lib/activity-events');
 
 const PROJ_ROOT = '/fake/home/.claude/projects';
@@ -28,17 +31,23 @@ function lines(...objs) {
 
 // Builds a fresh adapter wired to jest-mocked fsWatcher/hookListener stubs,
 // and hands back direct access to the callbacks the adapter registered with
-// them — this is how tests drive the adapter without any real file I/O or
-// HTTP server, matching how Task 1's fs watcher and Task 2's hook listener
-// actually invoke an adapter (direct callback / direct handler call).
+// them — this is how most tests drive the adapter without any real file
+// I/O or HTTP server, matching how Task 1's fs watcher and Task 2's hook
+// listener actually invoke an adapter (direct callback / direct handler
+// call). The adapter registers TWO separate fsWatcher.watch() calls (one
+// for main session files, one for background sub-agent files — see
+// lib/claude-code-adapter.js's constructor comment for why they must stay
+// separate), so this hands back both registrations distinctly.
 function setup() {
   const fsWatcher = { watch: jest.fn(), unwatch: jest.fn(), start: jest.fn(), stop: jest.fn() };
   const hookListener = { registerAgent: jest.fn(), start: jest.fn(), stop: jest.fn(), port: 0 };
   const adapter = createClaudeCodeAdapter({ fsWatcher, hookListener });
-  const registration = fsWatcher.watch.mock.calls[0][0];
+  const registrations = fsWatcher.watch.mock.calls.map((c) => c[0]);
+  const sessionRegistration = registrations.find((r) => !r.glob.includes('subagents'));
+  const subagentRegistration = registrations.find((r) => r.glob.includes('subagents'));
   const hookCall = hookListener.registerAgent.mock.calls.find((c) => c[0] === 'claude-code');
   const hookHandler = hookCall && hookCall[1];
-  return { adapter, fsWatcher, hookListener, registration, hookHandler };
+  return { adapter, fsWatcher, hookListener, registrations, sessionRegistration, subagentRegistration, hookHandler };
 }
 
 function collect(adapter) {
@@ -50,15 +59,27 @@ function collect(adapter) {
 // ─── Construction / wiring ───────────────────────────────────────────────────
 
 describe('construction', () => {
-  test('registers exactly one watch for the Claude Code projects root, with a glob matching .jsonl files recursively', () => {
-    const { registration } = setup();
-    expect(registration.root).toContain('.claude');
-    expect(registration.root.endsWith('projects') || registration.root.includes(`${path.sep}projects`)).toBe(true);
-    expect(typeof registration.glob).toBe('string');
-    expect(registration.glob).toContain('.jsonl');
-    expect(typeof registration.idleTimeoutMs).toBe('number');
-    expect(typeof registration.onNewContent).toBe('function');
-    expect(typeof registration.onIdle).toBe('function');
+  test('registers exactly two watches on the Claude Code projects root: one for main session files, one for background sub-agent files', () => {
+    const { registrations, sessionRegistration, subagentRegistration } = setup();
+    expect(registrations).toHaveLength(2);
+
+    for (const reg of registrations) {
+      expect(reg.root).toContain('.claude');
+      expect(reg.root.endsWith('projects') || reg.root.includes(`${path.sep}projects`)).toBe(true);
+      expect(typeof reg.glob).toBe('string');
+      expect(reg.glob).toContain('.jsonl');
+      expect(typeof reg.idleTimeoutMs).toBe('number');
+      expect(typeof reg.onNewContent).toBe('function');
+      expect(typeof reg.onIdle).toBe('function');
+    }
+
+    expect(sessionRegistration).toBeDefined();
+    expect(subagentRegistration).toBeDefined();
+    expect(subagentRegistration.glob).toContain('subagents');
+    // The two registrations must use different onIdle callbacks — this is
+    // what makes "idle-teardown never reaches a main session file" a
+    // structural property rather than a runtime check.
+    expect(sessionRegistration.onIdle).not.toBe(subagentRegistration.onIdle);
   });
 
   test('registers a hook handler under the "claude-code" tag', () => {
@@ -71,9 +92,9 @@ describe('construction', () => {
 
 describe('content parsing — turn.end (was Stop)', () => {
   test('a system/turn_duration record emits turn.end', () => {
-    const { adapter, registration } = setup();
+    const { adapter, sessionRegistration } = setup();
     const events = collect(adapter);
-    registration.onNewContent(
+    sessionRegistration.onNewContent(
       sessionFilePath(),
       line({ type: 'system', subtype: 'turn_duration' }),
       { isStartup: false },
@@ -82,9 +103,9 @@ describe('content parsing — turn.end (was Stop)', () => {
   });
 
   test('turn_duration does NOT stop an active foreground subagent', () => {
-    const { adapter, registration } = setup();
+    const { adapter, sessionRegistration } = setup();
     const events = collect(adapter);
-    registration.onNewContent(
+    sessionRegistration.onNewContent(
       sessionFilePath(),
       lines(
         { type: 'progress', parentToolUseID: 'ptool-1', data: { type: 'agent_progress' } },
@@ -98,9 +119,9 @@ describe('content parsing — turn.end (was Stop)', () => {
 
 describe('content parsing — assistant tool_use emits tool.start (was silently added to pendingTools, no event)', () => {
   test('an assistant record with tool_use content emits tool.start with the right toolUseId', () => {
-    const { adapter, registration } = setup();
+    const { adapter, sessionRegistration } = setup();
     const events = collect(adapter);
-    registration.onNewContent(
+    sessionRegistration.onNewContent(
       sessionFilePath(),
       line({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: {} }] } }),
       { isStartup: false },
@@ -112,9 +133,9 @@ describe('content parsing — assistant tool_use emits tool.start (was silently 
   });
 
   test('no PERMISSION_EXEMPT_TOOLS left: Task/Agent/AskUserQuestion tool-use records still emit tool.start like any other tool', () => {
-    const { adapter, registration } = setup();
+    const { adapter, sessionRegistration } = setup();
     const events = collect(adapter);
-    registration.onNewContent(
+    sessionRegistration.onNewContent(
       sessionFilePath(),
       line({
         type: 'assistant',
@@ -135,9 +156,9 @@ describe('content parsing — assistant tool_use emits tool.start (was silently 
 
 describe('content parsing — assistant text-only (deliberate semantic shift: NOT prompt.submit anymore)', () => {
   test('an assistant record with non-empty text and no tool use emits activity.seen, NOT prompt.submit — prompt.submit is now reserved for a real user-submitted prompt (hook-sourced); this file-derived signal is only the tool-free "still working" pulse', () => {
-    const { adapter, registration } = setup();
+    const { adapter, sessionRegistration } = setup();
     const events = collect(adapter);
-    registration.onNewContent(
+    sessionRegistration.onNewContent(
       sessionFilePath(),
       line({ type: 'assistant', message: { content: [{ type: 'text', text: 'Here is my plan.' }] } }),
       { isStartup: false },
@@ -147,9 +168,9 @@ describe('content parsing — assistant text-only (deliberate semantic shift: NO
   });
 
   test('an assistant record with whitespace-only text does NOT emit activity.seen', () => {
-    const { adapter, registration } = setup();
+    const { adapter, sessionRegistration } = setup();
     const events = collect(adapter);
-    registration.onNewContent(
+    sessionRegistration.onNewContent(
       sessionFilePath(),
       line({ type: 'assistant', message: { content: [{ type: 'text', text: '   \n  ' }] } }),
       { isStartup: false },
@@ -158,9 +179,9 @@ describe('content parsing — assistant text-only (deliberate semantic shift: NO
   });
 
   test('an assistant record with both tool_use and text emits tool.start but not an extra activity.seen', () => {
-    const { adapter, registration } = setup();
+    const { adapter, sessionRegistration } = setup();
     const events = collect(adapter);
-    registration.onNewContent(
+    sessionRegistration.onNewContent(
       sessionFilePath(),
       line({
         type: 'assistant',
@@ -175,9 +196,9 @@ describe('content parsing — assistant text-only (deliberate semantic shift: NO
 
 describe('content parsing — user tool_result emits tool.end / tool.failed (was silently removed from pendingTools)', () => {
   test('a tool_result emits tool.end for the matching toolUseId', () => {
-    const { adapter, registration } = setup();
+    const { adapter, sessionRegistration } = setup();
     const events = collect(adapter);
-    registration.onNewContent(
+    sessionRegistration.onNewContent(
       sessionFilePath(),
       line({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'bash-2', content: 'ok' }] } }),
       { isStartup: false },
@@ -189,9 +210,9 @@ describe('content parsing — user tool_result emits tool.end / tool.failed (was
   });
 
   test('a tool_result with is_error:true ALSO emits tool.failed for that toolUseId', () => {
-    const { adapter, registration } = setup();
+    const { adapter, sessionRegistration } = setup();
     const events = collect(adapter);
-    registration.onNewContent(
+    sessionRegistration.onNewContent(
       sessionFilePath(),
       line({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'bash-3', is_error: true }] } }),
       { isStartup: false },
@@ -203,9 +224,9 @@ describe('content parsing — user tool_result emits tool.end / tool.failed (was
 
 describe('content parsing — foreground subagent detection (agent_progress)', () => {
   test('a progress/agent_progress record emits subagent.start the first time, tagged with that agentId', () => {
-    const { adapter, registration } = setup();
+    const { adapter, sessionRegistration } = setup();
     const events = collect(adapter);
-    registration.onNewContent(
+    sessionRegistration.onNewContent(
       sessionFilePath(),
       line({ type: 'progress', parentToolUseID: 'ptool-fg-1', toolUseID: 'tuse-1', data: { type: 'agent_progress' } }),
       { isStartup: false },
@@ -217,9 +238,9 @@ describe('content parsing — foreground subagent detection (agent_progress)', (
   });
 
   test('falls back to toolUseID when parentToolUseID is absent', () => {
-    const { adapter, registration } = setup();
+    const { adapter, sessionRegistration } = setup();
     const events = collect(adapter);
-    registration.onNewContent(
+    sessionRegistration.onNewContent(
       sessionFilePath(),
       line({ type: 'progress', toolUseID: 'tuse-fallback', data: { type: 'agent_progress' } }),
       { isStartup: false },
@@ -228,9 +249,9 @@ describe('content parsing — foreground subagent detection (agent_progress)', (
   });
 
   test('a repeat agent_progress record for an already-started subagent emits activity.seen (tagged with that agentId) instead of a second subagent.start', () => {
-    const { adapter, registration } = setup();
+    const { adapter, sessionRegistration } = setup();
     const events = collect(adapter);
-    registration.onNewContent(
+    sessionRegistration.onNewContent(
       sessionFilePath(),
       lines(
         { type: 'progress', parentToolUseID: 'ptool-1', data: { type: 'agent_progress' } },
@@ -243,9 +264,9 @@ describe('content parsing — foreground subagent detection (agent_progress)', (
   });
 
   test('a tool_result matching an active foreground subagent tool id emits subagent.stop with that id as agentId', () => {
-    const { adapter, registration } = setup();
+    const { adapter, sessionRegistration } = setup();
     const events = collect(adapter);
-    registration.onNewContent(
+    sessionRegistration.onNewContent(
       sessionFilePath(),
       lines(
         { type: 'progress', parentToolUseID: 'ptool-a', data: { type: 'agent_progress' } },
@@ -260,33 +281,33 @@ describe('content parsing — foreground subagent detection (agent_progress)', (
 
 describe('content parsing — malformed input is tolerated', () => {
   test('a malformed JSON line is silently skipped and does not throw', () => {
-    const { adapter, registration } = setup();
+    const { sessionRegistration } = setup();
     expect(() => {
-      registration.onNewContent(sessionFilePath(), 'not-valid-json\n', { isStartup: false });
+      sessionRegistration.onNewContent(sessionFilePath(), 'not-valid-json\n', { isStartup: false });
     }).not.toThrow();
   });
 
   test('a record whose message.content is not an array is silently ignored', () => {
-    const { adapter, registration } = setup();
+    const { sessionRegistration } = setup();
     expect(() => {
-      registration.onNewContent(sessionFilePath(), line({ type: 'assistant', message: { content: 'nope' } }), { isStartup: false });
+      sessionRegistration.onNewContent(sessionFilePath(), line({ type: 'assistant', message: { content: 'nope' } }), { isStartup: false });
     }).not.toThrow();
   });
 });
 
 describe('content parsing — startup catch-up emits state.sync (was SessionSeen / old startup SubagentStart)', () => {
   test('startup discovery of a pre-existing main session file emits state.sync, not session.start', () => {
-    const { adapter, registration } = setup();
+    const { adapter, sessionRegistration } = setup();
     const events = collect(adapter);
-    registration.onNewContent(sessionFilePath(), '', { isStartup: true });
+    sessionRegistration.onNewContent(sessionFilePath(), '', { isStartup: true });
     expect(events.some((e) => e.type === 'state.sync' && e.sessionId === SESSION_ID)).toBe(true);
     expect(events.some((e) => e.type === 'session.start')).toBe(false);
   });
 
   test('startup discovery of a pre-existing background subagent file emits state.sync tagged with agentId, not subagent.start', () => {
-    const { adapter, registration } = setup();
+    const { adapter, subagentRegistration } = setup();
     const events = collect(adapter);
-    registration.onNewContent(subagentFilePath('ag-startup'), '', { isStartup: true });
+    subagentRegistration.onNewContent(subagentFilePath('ag-startup'), '', { isStartup: true });
     const ev = events.find((e) => e.type === 'state.sync' && e.agentId === 'ag-startup');
     expect(ev).toBeDefined();
     expect(ev.sessionId).toBe(SESSION_ID);
@@ -294,33 +315,33 @@ describe('content parsing — startup catch-up emits state.sync (was SessionSeen
   });
 
   test('live (non-startup) discovery of a brand-new main session file emits session.start', () => {
-    const { adapter, registration } = setup();
+    const { adapter, sessionRegistration } = setup();
     const events = collect(adapter);
-    registration.onNewContent(sessionFilePath(SESSION_ID_2), '', { isStartup: false });
+    sessionRegistration.onNewContent(sessionFilePath(SESSION_ID_2), '', { isStartup: false });
     expect(events.some((e) => e.type === 'session.start' && e.sessionId === SESSION_ID_2)).toBe(true);
   });
 
   test('live (non-startup) discovery of a brand-new background subagent file emits subagent.start', () => {
-    const { adapter, registration } = setup();
+    const { adapter, subagentRegistration } = setup();
     const events = collect(adapter);
-    registration.onNewContent(subagentFilePath('ag-live'), '', { isStartup: false });
+    subagentRegistration.onNewContent(subagentFilePath('ag-live'), '', { isStartup: false });
     expect(events.some((e) => e.type === 'subagent.start' && e.agentId === 'ag-live')).toBe(true);
   });
 
   test('a background subagent file growing after discovery emits activity.seen tagged with its agentId', () => {
-    const { adapter, registration } = setup();
-    registration.onNewContent(subagentFilePath('ag-active'), '', { isStartup: false });
+    const { adapter, subagentRegistration } = setup();
+    subagentRegistration.onNewContent(subagentFilePath('ag-active'), '', { isStartup: false });
     const events = collect(adapter);
-    registration.onNewContent(subagentFilePath('ag-active'), line({ cwd: '/a' }), { isStartup: false });
+    subagentRegistration.onNewContent(subagentFilePath('ag-active'), line({ cwd: '/a' }), { isStartup: false });
     expect(events.some((e) => e.type === 'activity.seen' && e.agentId === 'ag-active')).toBe(true);
   });
 });
 
 describe('content parsing — cwd threaded onto the main session\'s discovery event only', () => {
   test('a main-session record carrying cwd in the startup-scan chunk produces a state.sync event carrying that cwd', () => {
-    const { adapter, registration } = setup();
+    const { adapter, sessionRegistration } = setup();
     const events = collect(adapter);
-    registration.onNewContent(
+    sessionRegistration.onNewContent(
       sessionFilePath(),
       lines({ type: 'user', cwd: '/home/me/project', message: { content: [{ type: 'text', text: 'hi' }] } }),
       { isStartup: true },
@@ -331,9 +352,9 @@ describe('content parsing — cwd threaded onto the main session\'s discovery ev
   });
 
   test('a main-session record carrying cwd in the first live-discovery chunk produces a session.start event carrying that cwd', () => {
-    const { adapter, registration } = setup();
+    const { adapter, sessionRegistration } = setup();
     const events = collect(adapter);
-    registration.onNewContent(
+    sessionRegistration.onNewContent(
       sessionFilePath(SESSION_ID_2),
       lines({ type: 'user', cwd: '/home/me/other', message: { content: [{ type: 'text', text: 'hi' }] } }),
       { isStartup: false },
@@ -344,18 +365,18 @@ describe('content parsing — cwd threaded onto the main session\'s discovery ev
   });
 
   test('a main-session discovery event with no cwd in its initial chunk omits the cwd field entirely', () => {
-    const { adapter, registration } = setup();
+    const { adapter, sessionRegistration } = setup();
     const events = collect(adapter);
-    registration.onNewContent(sessionFilePath(), '', { isStartup: true });
+    sessionRegistration.onNewContent(sessionFilePath(), '', { isStartup: true });
     const ev = events.find((e) => e.type === 'state.sync');
     expect(ev).toBeDefined();
     expect(ev).not.toHaveProperty('cwd');
   });
 
   test('a background subagent file carrying cwd never gets a cwd field on its own discovery or activity events', () => {
-    const { adapter, registration } = setup();
+    const { adapter, subagentRegistration } = setup();
     const events = collect(adapter);
-    registration.onNewContent(subagentFilePath('ag-cwd'), line({ cwd: '/should/not/appear' }), { isStartup: false });
+    subagentRegistration.onNewContent(subagentFilePath('ag-cwd'), line({ cwd: '/should/not/appear' }), { isStartup: false });
     const started = events.find((e) => e.type === 'subagent.start');
     const seen = events.find((e) => e.type === 'activity.seen');
     expect(started).toBeDefined();
@@ -459,42 +480,117 @@ describe('native hook mapping', () => {
 
 describe('correlation — hook-sourced subagent.stop vs. file-watch idle-timeout backstop', () => {
   test('a file-watch idle-timeout does NOT emit a backstop subagent.stop if a hook-sourced one already arrived for that agentId', () => {
-    const { adapter, registration, hookHandler } = setup();
+    const { adapter, subagentRegistration, hookHandler } = setup();
     const events = collect(adapter);
 
     hookHandler({ hook_event_name: 'SubagentStop', session_id: SESSION_ID, agent_id: 'ag1', agent_type: 'explore' });
-    registration.onIdle(subagentFilePath('ag1'));
+    subagentRegistration.onIdle(subagentFilePath('ag1'));
 
     expect(events.filter((e) => e.type === 'subagent.stop' && e.agentId === 'ag1')).toHaveLength(1);
   });
 
   test('a file-watch idle-timeout DOES emit a backstop subagent.stop if no hook-sourced one ever arrived', () => {
-    const { adapter, registration, hookHandler } = setup();
+    const { adapter, subagentRegistration, hookHandler } = setup();
     const events = collect(adapter);
 
     hookHandler({ hook_event_name: 'SubagentStart', session_id: SESSION_ID, agent_id: 'ag2', agent_type: 'explore' });
-    registration.onIdle(subagentFilePath('ag2'));
+    subagentRegistration.onIdle(subagentFilePath('ag2'));
 
     expect(events.some((e) => e.type === 'subagent.stop' && e.agentId === 'ag2')).toBe(true);
   });
 
-  test('an idle-timeout firing for a main session file (not a subagent file) emits nothing', () => {
-    const { adapter, registration } = setup();
+  test('a hook-sourced subagent.stop arriving AFTER the file-watch idle-timeout backstop already fired for that agentId does not emit a second subagent.stop (symmetric with the hook-first case)', () => {
+    const { adapter, subagentRegistration, hookHandler } = setup();
     const events = collect(adapter);
-    registration.onIdle(sessionFilePath());
+
+    subagentRegistration.onIdle(subagentFilePath('ag3')); // backstop fires first
+    hookHandler({ hook_event_name: 'SubagentStop', session_id: SESSION_ID, agent_id: 'ag3', agent_type: 'explore' }); // late hook arrives
+
+    expect(events.filter((e) => e.type === 'subagent.stop' && e.agentId === 'ag3')).toHaveLength(1);
+  });
+
+  test('an idle-timeout firing for a main session file is a pure no-op (nothing emitted, no state lost — see the real-watcher integration test below for the full regression)', () => {
+    const { adapter, sessionRegistration } = setup();
+    const events = collect(adapter);
+    sessionRegistration.onIdle(sessionFilePath());
     expect(events).toHaveLength(0);
   });
+});
+
+// ─── Regression: idle-teardown must never corrupt a main session's state ───
+// This is deliberately driven through the REAL fs-activity-watcher (not the
+// hand-rolled stub every other test above uses) — the bug this guards
+// against (a spurious duplicate session.start + lost cwd after an ordinary
+// multi-second pause) only manifests through fs-activity-watcher's actual
+// idle -> teardown -> silent re-registration-on-next-scan sequence, which a
+// mocked collaborator can't exercise.
+
+describe('regression — idle-teardown on a main session file (real fs-activity-watcher)', () => {
+  test('a main session file that idles past the timeout and later receives new content does not re-fire session.start/state.sync and does not lose its cwd', async () => {
+    const projectsRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'peon-pet-cca-real-'));
+    const projDir = path.join(projectsRoot, 'proj');
+    fs.mkdirSync(projDir);
+    const sessionId = 'bbbbbbbb-1111-2222-3333-444444444444';
+    const filePath = path.join(projDir, `${sessionId}.jsonl`);
+    fs.writeFileSync(
+      filePath,
+      JSON.stringify({ type: 'user', cwd: '/real/project', message: { content: [{ type: 'text', text: 'hi' }] } }) + '\n',
+    );
+
+    const realFsWatcher = createFsActivityWatcher();
+    const hookListener = { registerAgent: jest.fn(), start: jest.fn(), stop: jest.fn(), port: 0 };
+    const adapter = createClaudeCodeAdapter({ fsWatcher: realFsWatcher, hookListener, projectsDir: projectsRoot });
+    const events = collect(adapter);
+
+    await realFsWatcher.start(); // startup scan discovers the pre-existing file
+
+    const discoveryAfterStartup = events.filter((e) => e.type === 'state.sync' || e.type === 'session.start');
+    expect(discoveryAfterStartup).toHaveLength(1);
+    expect(discoveryAfterStartup[0].type).toBe('state.sync');
+    expect(discoveryAfterStartup[0].sessionId).toBe(sessionId);
+    expect(discoveryAfterStartup[0].cwd).toBe('/real/project');
+
+    // Let the file sit idle past the adapter's idle timeout with no writes
+    // at all — an ordinary multi-second pause between turns, not a new
+    // session. This is long enough for fs-activity-watcher's real idle
+    // timer (5s) to fire, tear the file down internally, and (since it
+    // remembers the offset) silently re-register it on its next 1s scan.
+    await new Promise((r) => setTimeout(r, 5500));
+
+    fs.appendFileSync(
+      filePath,
+      JSON.stringify({
+        type: 'assistant',
+        message: { content: [{ type: 'tool_use', id: 'tool-after-idle', name: 'Bash', input: {} }] },
+      }) + '\n',
+    );
+    await new Promise((r) => setTimeout(r, 1300)); // allow the next periodic scan to re-register and read it
+
+    await realFsWatcher.stop();
+
+    const discoveryAfterIdle = events.filter((e) => e.type === 'state.sync' || e.type === 'session.start');
+    // Still just the one discovery event from startup — the idle gap must
+    // not have caused a second one (which would also have meant a lost cwd,
+    // since a fresh "first sight" wouldn't have the original first-chunk cwd).
+    expect(discoveryAfterIdle).toHaveLength(1);
+
+    // And the file is still genuinely being watched/interpreted after the
+    // idle gap — the new content's own signal came through correctly.
+    expect(
+      events.some((e) => e.type === 'tool.start' && e.toolUseId === 'tool-after-idle' && e.sessionId === sessionId),
+    ).toBe(true);
+  }, 15000);
 });
 
 // ─── Every emitted event conforms to the common vocabulary's shape ─────────
 
 describe('emitted events conform to isValidEvent', () => {
   test('every event emitted across both sources passes isValidEvent', () => {
-    const { adapter, registration, hookHandler } = setup();
+    const { adapter, sessionRegistration, subagentRegistration, hookHandler } = setup();
     const events = collect(adapter);
 
-    registration.onNewContent(sessionFilePath(), '', { isStartup: true });
-    registration.onNewContent(
+    sessionRegistration.onNewContent(sessionFilePath(), '', { isStartup: true });
+    sessionRegistration.onNewContent(
       sessionFilePath(),
       lines(
         { type: 'assistant', message: { content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: {} }] } },
@@ -504,9 +600,9 @@ describe('emitted events conform to isValidEvent', () => {
       ),
       { isStartup: false },
     );
-    registration.onNewContent(subagentFilePath('ag1'), line({ cwd: '/a' }), { isStartup: false });
+    subagentRegistration.onNewContent(subagentFilePath('ag1'), line({ cwd: '/a' }), { isStartup: false });
     hookHandler({ hook_event_name: 'SubagentStop', session_id: SESSION_ID, agent_id: 'ag1', agent_type: 'explore' });
-    registration.onIdle(subagentFilePath('ag2'));
+    subagentRegistration.onIdle(subagentFilePath('ag2'));
 
     expect(events.length).toBeGreaterThan(0);
     for (const event of events) {
